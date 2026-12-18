@@ -167,7 +167,7 @@ module Hurui
 
         o.on("--preload FILE", "Preload helper before forking (auto-detects rails_helper/spec_helper)") { |v| opts_hash[:preload] = v }
         o.on("--no-preload", "Disable preload") { opts_hash[:preload] = false }
-        o.on("--[no-]copy-worker-databases", "Give each worker an isolated SQLite copy (default: on)") { |v| opts_hash[:copy_worker_databases] = v }
+        o.on("--[no-]copy-worker-databases", "Give each worker an isolated DB clone (SQLite/PostgreSQL/MySQL; default: on)") { |v| opts_hash[:copy_worker_databases] = v }
 
         o.on("--suggest-tests", "Include RSpec test suggestions for surviving/uncovered mutations") { opts_hash[:suggest_tests] = true }
         o.on("--no-progress", "Disable progress indicator") { opts_hash[:progress] = false }

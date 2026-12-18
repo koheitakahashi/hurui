@@ -47,6 +47,10 @@ module Hurui
       survived_count = 0
       fail_fast_limit = @config.fail_fast
 
+      @db_plan = DbIsolation.prepare_workers(
+        worker_count: worker_count,
+        copy_worker_databases: @config.copy_worker_databases?
+      )
       DbIsolation.before_fork
 
       begin
@@ -102,6 +106,8 @@ module Hurui
         end
       ensure
         shutdown_workers!
+        DbIsolation.cleanup(@db_plan)
+        @db_plan = nil
       end
 
       mutations.filter_map { |m| results_by_id[m.id] }
@@ -277,7 +283,7 @@ module Hurui
         DbIsolation.after_fork(
           worker_index: slot,
           total_workers: total_workers,
-          copy_worker_databases: @config.copy_worker_databases?
+          plan: @db_plan
         )
         worker_loop(c_read, c_write)
       ensure
