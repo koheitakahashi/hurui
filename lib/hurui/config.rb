@@ -182,6 +182,17 @@ module Hurui
       end
     end
 
+    def self.darwin_perf_cores
+      return @darwin_perf_cores if defined?(@darwin_perf_cores)
+
+      @darwin_perf_cores = begin
+        out = IO.popen(["/usr/sbin/sysctl", "-n", "hw.perflevel0.physicalcpu"], err: File::NULL, &:read)
+        Integer(out.to_s.strip, exception: false)
+      rescue StandardError
+        nil
+      end
+    end
+
     private
 
     def load_config_file(explicit_path = nil)
@@ -253,7 +264,7 @@ module Hurui
       return [value.to_i, 1].max if value
 
       if RUBY_PLATFORM.include?("darwin")
-        p_cores = Integer(`sysctl -n hw.perflevel0.physicalcpu 2>/dev/null`.strip, exception: false)
+        p_cores = self.class.darwin_perf_cores
         return [p_cores, 1].max if p_cores && p_cores > 0
       end
 

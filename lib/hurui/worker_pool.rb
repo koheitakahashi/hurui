@@ -31,81 +31,111 @@ module Hurui
       @spec_files_by_source = spec_files_by_source
       @timeout_sec = timeout_sec
       @workers = []
+      @session_active = false
+      @session_survived_count = 0
+      @db_plan = nil
     end
 
-    # Executes `mutations` across persistent Zygote workers.
-    # Yields each MutationResult to an optional block as soon as it completes (for progress/fail-fast).
-    def execute(mutations)
-      return [] if mutations.empty?
+    # Keeps a single persistent worker pool and isolated DB plan alive across multiple
+    # `execute` calls (e.g. `--probe-first` probe wave followed by regular mutations).
+    def with_session(max_workers:)
+      return yield if @session_active
 
-      worker_count = [@config.jobs, mutations.length].min
-      batch_size = compute_batch_size(mutations.length, worker_count)
-
-      # Queue stores [mutation_id, retries_remaining, single_only_flag]
-      queue = mutations.map { |m| [m.id, 1, false] }
-      results_by_id = {}
-      survived_count = 0
-      fail_fast_limit = @config.fail_fast
-
+      worker_count = max_workers.clamp(1, @config.jobs)
       @db_plan = DbIsolation.prepare_workers(
         worker_count: worker_count,
         copy_worker_databases: @config.copy_worker_databases?
       )
       DbIsolation.before_fork
+      @session_active = true
+      @session_survived_count = 0
 
       begin
         worker_count.times { |slot| @workers << spawn_worker(slot, worker_count) }
-
-        until queue.empty? && @workers.none?(&:busy)
-          # Dispatch batches to idle workers unless fail-fast already triggered
-          unless fail_fast_limit && survived_count >= fail_fast_limit
-            @workers.each do |w|
-              break if queue.empty?
-              next if w.busy
-
-              batch = dequeue_batch(queue, batch_size)
-              dispatch(w, batch, queue)
-            end
-          end
-
-          busy_workers = @workers.select(&:busy)
-          break if busy_workers.empty?
-
-          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          min_remaining = busy_workers.map do |w|
-            limit = batch_timeout_for(w.current_batch.length)
-            [limit - (now - w.started_at), 0.01].max
-          end.min
-
-          read_ios = busy_workers.map(&:from_worker)
-          ready, = IO.select(read_ios, nil, nil, min_remaining)
-
-          ready&.each do |io|
-            w = busy_workers.find { |wk| wk.from_worker == io }
-            next unless w
-
-            handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
-              survived_count += 1 if res.survived?
-              yield(res) if block_given?
-            end
-          end
-
-          # Check for timed-out workers
-          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          @workers.select(&:busy).each do |w|
-            limit = batch_timeout_for(w.current_batch.length)
-            next unless (now - w.started_at) >= limit
-
-            handle_worker_timeout(w, queue, results_by_id, worker_count) do |res|
-              survived_count += 1 if res.survived?
-              yield(res) if block_given?
-            end
-          end
-        end
+        yield
       ensure
         shutdown_workers!
         DbIsolation.cleanup(@db_plan)
         @db_plan = nil
+        @session_active = false
+        @session_survived_count = 0
+      end
+    end
+
+    def record_survived!(count = 1)
+      @session_survived_count += count
+    end
+
+    def fail_fast_reached?
+      limit = @config.fail_fast
+      !limit.nil? && @session_survived_count >= limit
+    end
+
+    # Executes `mutations` across persistent Zygote workers.
+    # Yields each MutationResult to an optional block as soon as it completes (for progress/fail-fast).
+    def execute(mutations, &block)
+      return [] if mutations.empty?
+
+      unless @session_active
+        return with_session(max_workers: mutations.length) { execute(mutations, &block) }
+      end
+
+      return [] if fail_fast_reached?
+
+      worker_count = @workers.length
+      max_batch = compute_max_batch_size(mutations.length, worker_count)
+
+      # Group mutations by spec files & subject for worker locality (context hooks + killer cache).
+      ordered_mutations = order_for_locality(mutations)
+      # Queue stores [mutation_id, retries_remaining, single_only_flag]
+      queue = ordered_mutations.map { |m| [m.id, 1, false] }
+      results_by_id = {}
+
+      until queue.empty? && @workers.none?(&:busy)
+        # Dispatch batches to idle workers unless fail-fast already triggered
+        unless fail_fast_reached?
+          @workers.each do |w|
+            break if queue.empty?
+            next if w.busy
+
+            batch = dequeue_batch(queue, max_batch, worker_count)
+            dispatch(w, batch, queue)
+          end
+        end
+
+        busy_workers = @workers.select(&:busy)
+        break if busy_workers.empty?
+
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        min_remaining = busy_workers.map do |w|
+          limit = batch_timeout_for(w.current_batch.length)
+          [limit - (now - w.started_at), 0.01].max
+        end.min
+
+        read_ios = busy_workers.map(&:from_worker)
+        ready, = IO.select(read_ios, nil, nil, min_remaining)
+
+        ready&.each do |io|
+          w = busy_workers.find { |wk| wk.from_worker == io }
+          next unless w
+
+          handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
+            @session_survived_count += 1 if res.survived?
+            yield(res) if block_given?
+          end
+        end
+
+        # Check for timed-out workers
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @workers.select(&:busy).each do |w|
+          limit = batch_timeout_for(w.current_batch.length)
+          next unless (now - w.started_at) >= limit
+
+          handle_worker_timeout(w, queue, results_by_id, worker_count) do |res|
+            @session_survived_count += 1 if res.survived?
+            yield(res) if block_given?
+          end
+        end
       end
 
       mutations.filter_map { |m| results_by_id[m.id] }
@@ -113,17 +143,29 @@ module Hurui
 
     private
 
-    def compute_batch_size(total_mutations, worker_count)
+    def order_for_locality(mutations)
+      return mutations if mutations.length <= 2
+
+      grouped = Hash.new { |h, k| h[k] = [] }
+      mutations.each do |m|
+        key = [@spec_files_by_source[m.file_path], m.subject_name]
+        grouped[key] << m
+      end
+      grouped.values.flatten(1)
+    end
+
+    def compute_max_batch_size(total_mutations, worker_count)
       return 1 if @config.fail_fast
 
       # For heavy Rails/DB/IO specs (>= 50ms/example), keep batch_size = 1 for optimal load balance.
       durs = @rspec_runner.example_durations.compact
-      if !durs.empty? && (durs.sum / durs.length) >= 0.05
-        return 1
-      end
+      avg_dur = durs.empty? ? 0.0 : (durs.sum / durs.length)
+      return 1 if avg_dur >= 0.05
 
       per_worker = total_mutations.to_f / [worker_count, 1].max
-      if per_worker >= 64
+      if avg_dur < 0.005 && per_worker >= 128
+        16
+      elsif per_worker >= 64
         8
       elsif per_worker >= 16
         4
@@ -138,12 +180,16 @@ module Hurui
       @timeout_sec * [count, 1].max
     end
 
-    def dequeue_batch(queue, max_size)
+    def dequeue_batch(queue, max_size, worker_count)
       first = queue.shift
       return [first] if first[2] || max_size <= 1 # single_only item
 
+      # Guided scheduling: taper batch size smoothly as the queue drains to avoid tail stragglers.
+      guided = ((queue.length + 1).to_f / [worker_count * 2, 1].max).ceil
+      target_size = guided.clamp(1, max_size)
+
       batch = [first]
-      while batch.length < max_size && !queue.empty? && !queue.first[2]
+      while batch.length < target_size && !queue.empty? && !queue.first[2]
         batch << queue.shift
       end
       batch
@@ -377,14 +423,39 @@ module Hurui
     end
 
     def shutdown_workers!
-      # Close all write pipes first so every worker receives EOF in parallel.
+      # Close all pipes first so every worker receives EOF in parallel.
+      pending_pids = []
       @workers.each do |w|
-        w.to_worker.close unless w.to_worker.closed?
-      rescue StandardError
-        nil
+        w.to_worker.close unless w.to_worker.closed? rescue nil
+        w.from_worker.close unless w.from_worker.closed? rescue nil
+        pending_pids << w.pid if w.pid
       end
-      @workers.each { |w| close_worker(w, kill: false) } # rubocop:disable Style/CombinableLoops
       @workers.clear
+
+      reap_pids_parallel(pending_pids)
+    end
+
+    def reap_pids_parallel(pids)
+      return if pids.empty?
+
+      pending = pids.dup
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.3
+      interval = 0.0005
+
+      until pending.empty?
+        pending.reject! do |pid|
+          !Process.waitpid(pid, Process::WNOHANG).nil?
+        rescue Errno::ECHILD
+          true
+        end
+        break if pending.empty?
+        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+        sleep(interval)
+        interval = [interval * 2, 0.005].min
+      end
+
+      pending.each { |pid| kill_process_group(pid) }
     end
 
     def close_worker(worker, kill:)

@@ -69,6 +69,29 @@ module Hurui
     SORBET_VALUE_FIRST_METHODS = %i[let cast assert_type! bind must unsafe].freeze
     SORBET_SKIP_ALL_METHODS = %i[absurd reveal_type].freeze
 
+    # Single-token / atomic literal operators guaranteed syntactically valid
+    # when applied to a valid Prism AST node in methods without heredocs,
+    # avoiding per-mutation string copies and Prism.parse_success? re-parses
+    # during planning. Multi-line / structural operators and heredoc-containing
+    # methods always go through Prism.parse_success? validation.
+    SAFE_SYNTAX_OPERATORS = {
+      boolean_literal: true,
+      integer_literal: true,
+      float_literal: true,
+      string_literal: true,
+      symbol_literal: true,
+      logical_operator: true,
+      comparison_operator: true,
+      arithmetic_operator: true,
+      range_operator: true,
+      method_swap: true,
+      bang_method: true,
+      safe_navigation: true,
+      or_assign_to_assign: true,
+      compound_assignment: true,
+      control_flow_removal: true
+    }.freeze
+
     def self.generate(
       subject,
       source,
@@ -114,7 +137,9 @@ module Hurui
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @def_start = subject.start_offset
-      @def_slice = source.byteslice(subject.start_offset, subject.end_offset - subject.start_offset)
+      @def_slice = nil
+      heredoc_pos = source.byteindex("<<", @def_start)
+      @may_contain_heredoc = !heredoc_pos.nil? && heredoc_pos < subject.end_offset
       @seen_edits = {}
       @seen_bodies = {}
       @mutations = []
@@ -151,17 +176,20 @@ module Hurui
 
       @seen_edits[edit_key] = true
 
-      rel_off = offset - @def_start
-      mut_def = +""
-      mut_def << @def_slice.byteslice(0, rel_off)
-      mut_def << replacement
-      mut_def << @def_slice.byteslice(rel_off + length, @def_slice.bytesize - rel_off - length)
+      if @may_contain_heredoc || !SAFE_SYNTAX_OPERATORS.key?(operator)
+        @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
+        rel_off = offset - @def_start
+        mut_def = +""
+        mut_def << @def_slice.byteslice(0, rel_off)
+        mut_def << replacement
+        mut_def << @def_slice.byteslice(rel_off + length, @def_slice.bytesize - rel_off - length)
 
-      body_hash = mut_def.hash
-      return if @seen_bodies[body_hash] == mut_def
-      return unless Prism.parse_success?(mut_def)
+        body_hash = mut_def.hash
+        return if @seen_bodies[body_hash] == mut_def
+        return unless Prism.parse_success?(mut_def)
 
-      @seen_bodies[body_hash] = mut_def
+        @seen_bodies[body_hash] = mut_def
+      end
 
       @id_counter[0] += 1
       @mutations << Mutation.new(

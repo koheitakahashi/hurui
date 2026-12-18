@@ -156,7 +156,8 @@ module Hurui
 
         if schemata_eligible_subject?(subject)
           inline_muts, fb_muts = partition_mutations(subject, muts)
-          compiled = compile_subject(subject, inline_muts) if inline_muts.any?
+          compiled, rejected_inline = compile_subject_with_fallback(subject, inline_muts) if inline_muts.any?
+          fb_muts += rejected_inline if rejected_inline && !rejected_inline.empty?
 
           if compiled
             compiled_methods << compiled
@@ -229,6 +230,29 @@ module Hurui
       true
     end
 
+    # Compiles `inline_muts` into a single Schemata method. If a rare Ruby syntax edge case
+    # prevents the combined switch from parsing, isolates offending mutation(s) safely so
+    # valid mutations still run via Schemata while problematic ones fall back cleanly.
+    def compile_subject_with_fallback(subject, inline_muts)
+      compiled = compile_subject(subject, inline_muts)
+      return [compiled, []] if compiled
+
+      valid = []
+      rejected = []
+      inline_muts.each do |m|
+        if compile_subject(subject, [m])
+          valid << m
+        else
+          rejected << m
+        end
+      end
+
+      return [nil, inline_muts] if valid.empty?
+
+      compiled = compile_subject(subject, valid)
+      compiled ? [compiled, rejected] : [nil, inline_muts]
+    end
+
     def compile_subject(subject, muts)
       body_start = subject.body_start_offset
       body_end = subject.body_end_offset
@@ -262,7 +286,8 @@ module Hurui
         end
       end
 
-      compiled_body = compile_body_source(body_start, body_end, stmts, by_stmt, whole_body)
+      mut_ids = muts.map(&:id)
+      compiled_body = compile_body_source(body_start, body_end, stmts, by_stmt, whole_body, mut_ids)
 
       header = @source.byteslice(subject.start_offset, body_start - subject.start_offset)
       footer = @source.byteslice(body_end, subject.end_offset - body_end)
@@ -280,11 +305,11 @@ module Hurui
         file_path: subject.file_path,
         start_line: subject.start_line,
         source: full_def,
-        mutation_ids: muts.map(&:id)
+        mutation_ids: mut_ids
       )
     end
 
-    def compile_body_source(body_start, body_end, stmts, by_stmt, whole_body)
+    def compile_body_source(body_start, body_end, stmts, by_stmt, whole_body, mut_ids)
       body = +""
       cursor = body_start
 
@@ -306,20 +331,34 @@ module Hurui
       end
       body << @source.byteslice(cursor, body_end - cursor)
 
-      return body if whole_body.empty?
+      compiled = if whole_body.empty?
+                   body
+                 else
+                   wrapped = +"case $__hurui_m\n"
+                   whole_body.each do |m|
+                     wrapped << "when #{m.id} then begin\n"
+                     wrapped << @source.byteslice(body_start, m.offset - body_start)
+                     wrapped << m.replacement
+                     wrapped << @source.byteslice(m.offset + m.length, body_end - (m.offset + m.length))
+                     wrapped << "\nend\n"
+                   end
+                   wrapped << "else begin\n"
+                   wrapped << body
+                   wrapped << "\nend\nend"
+                   wrapped
+                 end
 
-      wrapped = +"case $__hurui_m\n"
-      whole_body.each do |m|
-        wrapped << "when #{m.id} then begin\n"
-        wrapped << @source.byteslice(body_start, m.offset - body_start)
-        wrapped << m.replacement
-        wrapped << @source.byteslice(m.offset + m.length, body_end - (m.offset + m.length))
-        wrapped << "\nend\n"
+      # Method-entry fast-path guard: when a method has multiple statement switches
+      # (or whole-body + statement switches), bypass all per-statement `case $__hurui_m`
+      # dispatches with a single range check whenever another method is being mutated.
+      if by_stmt.size >= 2 || (!whole_body.empty? && !by_stmt.empty?)
+        min_id, max_id = mut_ids.minmax
+        cond = min_id == max_id ? "$__hurui_m == #{min_id}" : "$__hurui_m && $__hurui_m >= #{min_id} && $__hurui_m <= #{max_id}"
+        orig_body = @source.byteslice(body_start, body_end - body_start)
+        return "unless #{cond}\n#{orig_body}\nelse\n#{compiled}\nend"
       end
-      wrapped << "else begin\n"
-      wrapped << body
-      wrapped << "\nend\nend"
-      wrapped
+
+      compiled
     end
 
     def add_fallback(fallbacks, subject, m, restore_def: nil)
@@ -332,6 +371,7 @@ module Hurui
       mut_def << orig_def.byteslice(0, rel_off)
       mut_def << m.replacement
       mut_def << orig_def.byteslice(rel_off + m.length, orig_def.bytesize - rel_off - m.length)
+      return unless Prism.parse_success?(mut_def)
 
       fallbacks[m.id] = DefFallback.new(
         mutation_id: m.id,
