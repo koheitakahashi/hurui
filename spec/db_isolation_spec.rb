@@ -43,4 +43,42 @@ RSpec.describe Hurui::DbIsolation do
     )
     expect(clause).to eq("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci")
   end
+
+  it "resolves relative SQLite and database.yml paths via Rails.root for Rails engines / dummy apps" do
+    Dir.mktmpdir do |dir|
+      dummy_root = File.join(dir, "spec", "dummy")
+      FileUtils.mkdir_p(File.join(dummy_root, "db"))
+      FileUtils.mkdir_p(File.join(dummy_root, "config"))
+      sqlite_file = File.join(dummy_root, "db", "engine_test.sqlite3")
+      File.write(sqlite_file, "SQLite format 3\x00dummy")
+      File.write(File.join(dummy_root, "config", "database.yml"), <<~YAML)
+        test:
+          adapter: sqlite3
+          database: db/engine_test<%= ENV['TEST_ENV_NUMBER'] %>.sqlite3
+      YAML
+
+      fake_rails = Module.new
+      fake_rails.define_singleton_method(:root) { dummy_root }
+      stub_const("Rails", fake_rails)
+
+      Dir.chdir(dir) do
+        expect(described_class.database_yml_uses_test_env_number?).to be(true)
+        expect(described_class.resolve_test_env_config(1, {})[:database]).to eq("db/engine_test2.sqlite3")
+
+        resolved = described_class.resolve_sqlite_path("db/engine_test.sqlite3")
+        expect(resolved).to eq(File.expand_path(sqlite_file))
+
+        plan = described_class.prepare_sqlite_clones({ adapter: "sqlite3", database: "db/engine_test.sqlite3" }, 3, "abcd")
+        expect(plan).not_to be_nil
+        expect(plan.slot_configs[0][:database]).to eq(File.expand_path(sqlite_file))
+        expect(plan.slot_configs[1][:database]).to start_with("/")
+        expect(plan.slot_configs[2][:database]).to start_with("/")
+        expect(plan.sqlite_files.length).to eq(2)
+        expect(plan.sqlite_files.all? { |p| File.exist?(p) }).to be(true)
+
+        described_class.cleanup(plan)
+        expect(plan.sqlite_files.any? { |p| File.exist?(p) }).to be(false)
+      end
+    end
+  end
 end

@@ -187,9 +187,20 @@ module Hurui
       pools.each(&block)
     end
 
+    def database_yml_path
+      candidates = []
+      if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
+        candidates << File.join(::Rails.root.to_s, "config", "database.yml")
+      end
+      candidates << File.join("config", "database.yml")
+      candidates.uniq.find { |p| File.exist?(p) }
+    rescue StandardError
+      nil
+    end
+
     def database_yml_uses_test_env_number?
-      path = File.join("config", "database.yml")
-      return false unless File.exist?(path)
+      path = database_yml_path
+      return false unless path
 
       File.read(path).include?("TEST_ENV_NUMBER")
     rescue StandardError
@@ -197,8 +208,8 @@ module Hurui
     end
 
     def resolve_test_env_config(slot, fallback_cfg)
-      path = File.join("config", "database.yml")
-      return fallback_cfg unless File.exist?(path)
+      path = database_yml_path
+      return fallback_cfg unless path
 
       prev = ENV["TEST_ENV_NUMBER"]
       begin
@@ -222,19 +233,52 @@ module Hurui
     end
 
     # ── SQLite ────────────────────────────────────────────────────────────────
-    def prepare_sqlite_clones(cfg, worker_count, token)
-      db_path = cfg[:database].to_s
-      return nil if db_path.empty? || db_path == ":memory:" || !File.exist?(db_path)
+    def resolve_sqlite_path(db_path)
+      raw = db_path.to_s
+      return nil if raw.empty? || raw == ":memory:"
+      return raw if File.absolute_path?(raw) && File.exist?(raw)
 
-      tmp_dir = File.join("tmp", "hurui_db")
+      if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
+        rails_candidate = File.expand_path(raw, ::Rails.root.to_s)
+        return rails_candidate if File.exist?(rails_candidate)
+      end
+
+      cwd_candidate = File.expand_path(raw)
+      return cwd_candidate if File.exist?(cwd_candidate)
+
+      nil
+    end
+
+    def prepare_sqlite_clones(cfg, worker_count, token)
+      db_path = resolve_sqlite_path(cfg[:database])
+      return nil unless db_path
+
+      # Flush any WAL frames into the main DB file and release connections before copying
+      # so cloned worker databases are consistent snapshots with no open handles.
+      begin
+        ::ActiveRecord::Base.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+      rescue StandardError
+        nil
+      end
+      before_fork
+
+      tmp_dir = File.expand_path(File.join("tmp", "hurui_db"))
       FileUtils.mkdir_p(tmp_dir)
 
-      slot_configs = { 0 => cfg }
+      slot_configs = { 0 => cfg.merge(database: db_path) }
       sqlite_files = []
+
+      wal_src = "#{db_path}-wal"
+      shm_src = "#{db_path}-shm"
+      copy_wal = File.exist?(wal_src) && File.size(wal_src) > 0
 
       (1...worker_count).each do |slot|
         worker_db = File.join(tmp_dir, "hurui_#{token}_w#{slot}.sqlite3")
         FileUtils.cp(db_path, worker_db)
+        if copy_wal
+          FileUtils.cp(wal_src, "#{worker_db}-wal")
+          FileUtils.cp(shm_src, "#{worker_db}-shm") if File.exist?(shm_src)
+        end
         sqlite_files << worker_db
         slot_configs[slot] = cfg.merge(database: worker_db)
       end

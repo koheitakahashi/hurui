@@ -149,4 +149,125 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 0
     Object.send(:remove_const, :HuruiModuleFuncSample) if defined?(HuruiModuleFuncSample)
   end
+
+  it "preserves lexical Module.nesting constant lookups for nested instance and singleton methods" do
+    source = <<~RUBY
+      module HuruiNestOuter
+        module Inner
+          class Sibling
+            def self.label(n)
+              "sib-\#{n}"
+            end
+          end
+
+          class Target
+            def build(n)
+              Sibling.label(n + 1)
+            end
+
+            def self.build_class(n)
+              Sibling.label(n + 2)
+            end
+
+            def fallback_build(n = 5)
+              Sibling.label(n + 3)
+            end
+          end
+        end
+      end
+    RUBY
+
+    Kernel.eval(source, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
+    index = Hurui::SourceIndex.new(source)
+    subjects = Hurui::SubjectExtractor.extract("nested.rb", source, source_index: index)
+    counter = [0]
+    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+
+    plan = described_class.build(source: source, subjects: subjects, mutations: muts)
+    installed = described_class.install!(plan)
+
+    obj = HuruiNestOuter::Inner::Target.new
+
+    $__hurui_m = 0
+    expect(obj.build(10)).to eq("sib-11")
+    expect(HuruiNestOuter::Inner::Target.build_class(10)).to eq("sib-12")
+    expect(obj.fallback_build).to eq("sib-8")
+
+    # Mutated instance method resolves sibling constant `Sibling`
+    inst_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target#build" && m.operator == :arithmetic_operator }
+    expect(installed[inst_mut.id]).to be(true)
+    $__hurui_m = inst_mut.id
+    expect(obj.build(10)).to eq("sib-9")
+
+    # Mutated singleton method resolves sibling constant `Sibling`
+    sing_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target.build_class" && m.operator == :arithmetic_operator }
+    expect(installed[sing_mut.id]).to be(true)
+    $__hurui_m = sing_mut.id
+    expect(HuruiNestOuter::Inner::Target.build_class(10)).to eq("sib-8")
+
+    # Fallback mutation (default parameter) also preserves lexical nesting on apply & restore
+    $__hurui_m = 0
+    fb_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target#fallback_build" && plan.fallback_for(m.id) }
+    expect(fb_mut).not_to be_nil
+    fb = plan.fallback_for(fb_mut.id)
+    described_class.apply_fallback(fb)
+    expect(obj.fallback_build(10)).to eq("sib-13")
+    described_class.restore_fallback(fb)
+    expect(obj.fallback_build).to eq("sib-8")
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiNestOuter) if defined?(HuruiNestOuter)
+  end
+
+  it "targets Mod::ClassMethods for ActiveSupport::Concern class_methods blocks" do
+    source = <<~RUBY
+      module HuruiConcernSample
+        module Helper
+          VALUE = 10
+        end
+
+        module MyConcern
+          def self.class_methods(&block)
+            mod = const_defined?(:ClassMethods, false) ? const_get(:ClassMethods) : const_set(:ClassMethods, Module.new)
+            mod.module_eval(&block)
+          end
+
+          def self.included(base)
+            base.extend(const_get(:ClassMethods)) if const_defined?(:ClassMethods, false)
+          end
+
+          class_methods do
+            def compute(x)
+              x + Helper::VALUE
+            end
+          end
+        end
+
+        class Host
+          include MyConcern
+        end
+      end
+    RUBY
+
+    Kernel.eval(source, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
+    index = Hurui::SourceIndex.new(source)
+    subjects = Hurui::SubjectExtractor.extract("concern.rb", source, source_index: index)
+    compute_subj = subjects.find { |s| s.method_name == "compute" }
+    expect(compute_subj.namespace).to eq("HuruiConcernSample::MyConcern::ClassMethods")
+
+    muts = Hurui::Mutator.generate(compute_subj, source, source_index: index)
+    plan = described_class.build(source: source, subjects: [compute_subj], mutations: muts)
+    installed = described_class.install!(plan)
+
+    $__hurui_m = 0
+    expect(HuruiConcernSample::Host.compute(5)).to eq(15)
+
+    arith = muts.find { |m| m.operator == :arithmetic_operator }
+    expect(installed[arith.id]).to be(true)
+    $__hurui_m = arith.id
+    expect(HuruiConcernSample::Host.compute(5)).to eq(-5)
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiConcernSample) if defined?(HuruiConcernSample)
+  end
 end

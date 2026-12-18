@@ -342,6 +342,8 @@ module Hurui
 
         write_frame(write_io, batch_results)
       end
+    ensure
+      @rspec_runner.teardown_context_hooks! if @rspec_runner.respond_to?(:teardown_context_hooks!)
     end
 
     def execute_one_in_worker(mut_id)

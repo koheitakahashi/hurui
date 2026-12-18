@@ -49,7 +49,7 @@ module Hurui
       @coverage_available = false
       @started_coverage = false
       @kill_history = Hash.new { |h, k| h[k] = [] }
-      @group_context_active = {}
+      @active_context_stack = []
     end
 
     def load_specs(spec_files)
@@ -182,24 +182,23 @@ module Hurui
       $__hurui_m = 0
       @baseline_failures = []
 
-      grouped = @entries.group_by(&:group)
-      grouped.each do |group, group_entries|
-        with_context_hooks(group) do
-          group_entries.each do |entry|
-            before_cov = snapshot_coverage(abs_targets)
-            et0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            passed, exc = run_example_raw(entry)
-            dt = Process.clock_gettime(Process::CLOCK_MONOTONIC) - et0
-            @example_durations[entry.index] = dt
+      begin
+        @entries.each do |entry|
+          before_cov = snapshot_coverage(abs_targets)
+          et0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          passed, exc = run_example_with_hooks(entry)
+          dt = Process.clock_gettime(Process::CLOCK_MONOTONIC) - et0
+          @example_durations[entry.index] = dt
 
-            if passed
-              after_cov = snapshot_coverage(abs_targets)
-              record_coverage_diff(entry.index, abs_targets, before_cov, after_cov)
-            else
-              @baseline_failures << { id: entry.id, error: exc&.message || "failed" }
-            end
+          if passed
+            after_cov = snapshot_coverage(abs_targets)
+            record_coverage_diff(entry.index, abs_targets, before_cov, after_cov)
+          else
+            @baseline_failures << { id: entry.id, error: exc&.message || "failed" }
           end
         end
+      ensure
+        teardown_context_hooks!
       end
 
       suspend_coverage!
@@ -336,6 +335,14 @@ module Hurui
       }
     end
 
+    # Tears down any active `before(:context)`/`after(:context)` groups cleanly
+    # (called at end of baseline and before a worker process exits).
+    def teardown_context_hooks!
+      while (grp = @active_context_stack.pop)
+        grp.run_after_context_hooks(grp.new) rescue nil
+      end
+    end
+
     private
 
     def run_before_suite_hooks!
@@ -360,8 +367,15 @@ module Hurui
       idx = 0
       walk_groups = lambda do |group|
         ctx_hooks = group_has_context_hooks?(group)
+        ancestor_files = group.parent_groups.filter_map do |g|
+          raw = g.metadata[:absolute_file_path] || g.file_path
+          canonical_path(raw) if raw
+        end
+        root_spec_file = ancestor_files.last
+
         group.examples.each do |ex|
-          spec_file = canonical_path(ex.metadata[:absolute_file_path] || ex.file_path)
+          ex_file = canonical_path(ex.metadata[:absolute_file_path] || ex.file_path)
+          spec_file = root_spec_file || ex_file
           entry = ExampleEntry.new(
             index: idx,
             id: ex.id,
@@ -371,7 +385,9 @@ module Hurui
             has_context_hooks: ctx_hooks
           )
           @entries << entry
-          @entries_by_spec[spec_file] << idx
+          ([ex_file] + ancestor_files).uniq.each do |sf|
+            @entries_by_spec[sf] << idx
+          end
           @entries_by_id[ex.id] = idx
           idx += 1
         end
@@ -398,46 +414,39 @@ module Hurui
       true
     end
 
-    def with_context_hooks(group)
-      instance = group.new
-      run_context_hooks(group, :before, instance)
-      yield
-    ensure
-      run_context_hooks(group, :after, instance)
-    end
-
-    def run_context_hooks(group, timing, instance)
-      return unless group_has_context_hooks?(group)
-
-      if timing == :before
-        group.parent_groups.reverse_each do |g|
-          g.hooks.run(:before, :context, instance)
-        end
-      else
-        group.parent_groups.each do |g|
-          g.hooks.run(:after, :context, instance)
-        end
+    def transition_context_stack!(entry)
+      target = entry.has_context_hooks ? entry.group.parent_groups.reverse : []
+      common = 0
+      while common < @active_context_stack.length && common < target.length && @active_context_stack[common] == target[common]
+        common += 1
       end
-    rescue StandardError
-      nil
+
+      while @active_context_stack.length > common
+        grp = @active_context_stack.pop
+        grp.run_after_context_hooks(grp.new)
+      end
+
+      while @active_context_stack.length < target.length
+        grp = target[@active_context_stack.length]
+        grp.run_before_context_hooks(grp.new)
+        @active_context_stack << grp
+      end
     end
 
     def run_example_with_hooks(entry)
-      if entry.has_context_hooks
-        result = nil
-        with_context_hooks(entry.group) do
-          result = run_example_raw(entry)
-        end
-        result
-      else
-        run_example_raw(entry)
-      end
+      transition_context_stack!(entry) if entry.has_context_hooks || !@active_context_stack.empty?
+      run_example_raw(entry)
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      [false, e]
     end
 
     def run_example_raw(entry)
       ex = entry.example
       reset_example!(ex)
       instance = entry.group.new
+      if entry.has_context_hooks && entry.group.respond_to?(:set_ivars) && entry.group.respond_to?(:before_context_ivars)
+        entry.group.set_ivars(instance, entry.group.before_context_ivars)
+      end
       passed = ex.run(instance, @null_reporter)
       exc = ex.exception
       [passed && exc.nil?, exc]

@@ -3,7 +3,7 @@
 module Hurui
   # Represents a single Ruby method extracted from a source file via Prism.
   class Subject
-    attr_reader :file_path, :namespace, :method_name, :singleton, :visibility,
+    attr_reader :file_path, :namespace, :lexical_nesting, :method_name, :singleton, :visibility,
                 :start_offset, :end_offset, :body_start_offset, :body_end_offset,
                 :start_line, :end_line, :statement_spans,
                 :local_var_writes, :local_var_reads, :endless, :has_rescue
@@ -26,10 +26,12 @@ module Hurui
       local_var_reads:,
       endless:,
       has_rescue:,
+      lexical_nesting: [],
       node: nil
     )
       @file_path = file_path
       @namespace = namespace
+      @lexical_nesting = lexical_nesting
       @method_name = method_name
       @singleton = singleton
       @visibility = visibility
