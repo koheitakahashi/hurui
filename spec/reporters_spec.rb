@@ -1,0 +1,96 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+require "json"
+
+RSpec.describe "Hurui Reporters" do
+  let(:source) do
+    <<~RUBY
+      class TagBuilder
+        def label(x)
+          return "<script>alert(1)</script>" if x > 0
+          "none"
+        end
+      end
+    RUBY
+  end
+
+  let(:index) { Hurui::SourceIndex.new(source) }
+  let(:subjects) { Hurui::SubjectExtractor.extract("lib/tag_builder.rb", source, source_index: index) }
+  let(:mutations) { Hurui::Mutator.generate(subjects.first, source, source_index: index) }
+
+  let(:results) do
+    [
+      Hurui::MutationResult.new(mutation: mutations[0], status: :killed, duration: 0.01, killing_test: "spec/tag_spec.rb[1:1]", examples_run: 1),
+      Hurui::MutationResult.new(mutation: mutations[1], status: :survived, duration: 0.02, examples_run: 2),
+      Hurui::MutationResult.new(mutation: mutations[2], status: :uncovered, duration: 0.0)
+    ]
+  end
+
+  let(:report) do
+    Hurui::RunReport.new(
+      results: results,
+      duration: 0.25,
+      phases: { planning: 0.05, baseline: 0.05, execution: 0.15 },
+      source_indices: { "lib/tag_builder.rb" => index },
+      cached_count: 1
+    )
+  end
+
+  describe Hurui::Reporter::Text do
+    it "renders summary, findings, suggestions, and min_score failure message" do
+      cfg = Hurui::Config.new(skip_config_file: true, min_score: 0.8, suggest_tests: true)
+      out = described_class.new(config: cfg).render(report)
+
+      expect(out).to include("Hurui v#{Hurui::VERSION} — FAIL (score: 33.33%)")
+      expect(out).to include("Total: 3 | Killed: 1 | Survived: 1 | Uncovered: 1")
+      expect(out).to include("Cached: 1 mutations")
+      expect(out).to include("[SURVIVED]")
+      expect(out).to include("[UNCOVERED]")
+      expect(out).to include("Suggestion:")
+      expect(out).to include("Minimum score 80.00% not met")
+    end
+
+    it "renders a clear baseline failure report" do
+      cfg = Hurui::Config.new(skip_config_file: true)
+      failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "spec failed")
+      out = described_class.new(config: cfg).render(failed)
+
+      expect(out).to include("BASELINE FAILED")
+      expect(out).to include("spec failed")
+    end
+  end
+
+  describe Hurui::Reporter::Json do
+    it "renders valid JSON and includes killed mutations only in verbose mode" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :json, suggest_tests: true)
+      parsed = JSON.parse(described_class.new(config: cfg).render(report))
+
+      expect(parsed["version"]).to eq(Hurui::VERSION)
+      expect(parsed["passed"]).to be(true)
+      expect(parsed.dig("summary", "killed")).to eq(1)
+      expect(parsed.dig("summary", "survived")).to eq(1)
+      expect(parsed.dig("summary", "uncovered")).to eq(1)
+      expect(parsed["survived"].first["suggestion"]).not_to be_nil
+      expect(parsed).not_to have_key("killed")
+
+      verbose_cfg = Hurui::Config.new(skip_config_file: true, format: :json, verbose: true)
+      verbose_parsed = JSON.parse(described_class.new(config: verbose_cfg).render(report))
+      expect(verbose_parsed["killed"].length).to eq(1)
+      expect(verbose_parsed["killed"].first["killing_test"]).to eq("spec/tag_spec.rb[1:1]")
+    end
+  end
+
+  describe Hurui::Reporter::Html do
+    it "renders a self-contained HTML report with properly escaped diff content" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :html, suggest_tests: true)
+      html = described_class.new(config: cfg).render(report)
+
+      expect(html).to include("<!DOCTYPE html>")
+      expect(html).to include("Hurui Mutation Report")
+      expect(html).to include("33.33%")
+      expect(html).not_to include("<script>alert(1)</script>")
+      expect(html).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
+    end
+  end
+end
