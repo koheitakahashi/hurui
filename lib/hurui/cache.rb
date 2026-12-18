@@ -42,17 +42,17 @@ module Hurui
       entries = data["entries"]
       return nil unless entries.is_a?(Array) && entries.length == mutations.length
 
-      mutations.zip(entries).map do |m, e|
-        return nil unless e["op"] == m.operator.to_s && e["off"] == m.offset && e["len"] == m.length && e["repl"] == m.replacement
+      mutations.zip(entries).map do |mutation, entry|
+        return nil unless entry["op"] == mutation.operator.to_s && entry["off"] == mutation.offset && entry["len"] == mutation.length && entry["repl"] == mutation.replacement
 
         MutationResult.new(
-          mutation: m,
-          status: e["status"].to_sym,
-          duration: e["duration"].to_f,
-          killing_test: e["killing_test"],
-          examples_run: e["examples_run"].to_i,
-          error_message: e["error_message"],
-          implied_by: e["implied_by"]
+          mutation: mutation,
+          status: entry["status"].to_sym,
+          duration: entry["duration"].to_f,
+          killing_test: entry["killing_test"],
+          examples_run: entry["examples_run"].to_i,
+          error_message: entry["error_message"],
+          implied_by: entry["implied_by"]
         )
       end
     rescue StandardError
@@ -63,19 +63,19 @@ module Hurui
       FileUtils.mkdir_p(@dir)
       payload = {
         version: Hurui::VERSION,
-        entries: results.map do |r|
-          m = r.mutation
+        entries: results.map do |result|
+          mutation = result.mutation
           {
-            op: m.operator.to_s,
-            off: m.offset,
-            len: m.length,
-            repl: m.replacement,
-            status: r.status.to_s,
-            duration: r.duration.round(4),
-            killing_test: r.killing_test,
-            examples_run: r.examples_run,
-            error_message: r.error_message,
-            implied_by: r.implied_by
+            op: mutation.operator.to_s,
+            off: mutation.offset,
+            len: mutation.length,
+            repl: mutation.replacement,
+            status: result.status.to_s,
+            duration: result.duration.round(4),
+            killing_test: result.killing_test,
+            examples_run: result.examples_run,
+            error_message: result.error_message,
+            implied_by: result.implied_by
           }
         end
       }

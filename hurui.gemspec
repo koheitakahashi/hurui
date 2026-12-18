@@ -26,8 +26,8 @@ Gem::Specification.new do |spec|
     "rubygems_mfa_required" => "true"
   }
 
-  spec.files = Dir.glob("{lib,exe}/**/*").select { |f| File.file?(f) } +
-               %w[LICENSE.txt README.md CHANGELOG.md].select { |f| File.file?(f) }
+  spec.files = Dir.glob("{lib,exe}/**/*").select { |path| File.file?(path) } +
+               %w[LICENSE.txt README.md CHANGELOG.md].select { |path| File.file?(path) }
   spec.bindir = "exe"
   spec.executables = ["hurui"]
   spec.require_paths = ["lib"]

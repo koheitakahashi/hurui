@@ -14,7 +14,7 @@ module Hurui
 
     # 1-based line number for a 0-based byte offset.
     def line_for_offset(offset)
-      idx = @line_starts.bsearch_index { |s| s > offset }
+      idx = @line_starts.bsearch_index { |start_offset| start_offset > offset }
       idx || @line_starts.length
     end
 
@@ -40,8 +40,8 @@ module Hurui
       mut_region << orig_region.byteslice(rel_offset + length, orig_region.bytesize - rel_offset - length)
 
       lines = []
-      orig_region.each_line(chomp: true) { |l| lines << "- #{l}" }
-      mut_region.each_line(chomp: true) { |l| lines << "+ #{l}" }
+      orig_region.each_line(chomp: true) { |line| lines << "- #{line}" }
+      mut_region.each_line(chomp: true) { |line| lines << "+ #{line}" }
       lines.join("\n")
     end
 

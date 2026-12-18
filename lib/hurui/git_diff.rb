@@ -30,9 +30,9 @@ module Hurui
           current_file = ruby_source_file?(path) ? path : nil
         elsif line.start_with?("+++ /dev/null")
           current_file = nil
-        elsif current_file && (m = HUNK_RE.match(line))
-          start_line = m[1].to_i
-          count = m[2] ? m[2].to_i : 1
+        elsif current_file && (match = HUNK_RE.match(line))
+          start_line = match[1].to_i
+          count = match[2] ? match[2].to_i : 1
           next if count.zero?
 
           (result[current_file] ||= []) << (start_line..(start_line + count - 1))

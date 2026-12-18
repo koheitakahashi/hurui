@@ -47,20 +47,18 @@ module Hurui
       @subject_line_ranges = subject_line_ranges
       @null_reporter = NullReporter.new
       @entries = []
-      @entries_by_spec = Hash.new { |h, k| h[k] = [] }
+      @entries_by_spec = Hash.new { |map, key| map[key] = [] }
       @entries_by_id = {}
       @loaded_spec_files = []
       @example_durations = []
       @baseline_failures = []
       @baseline_duration = 0.0
-      # { abs_source_path => { line_number => [example_indices] } }
-      @line_coverage = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
-      # { abs_source_path => { line_number => true } } for lines Ruby's Coverage instrumented (non-nil)
-      @instrumented_lines = Hash.new { |h, k| h[k] = {} }
+      @line_coverage = Hash.new { |file_map, file_key| file_map[file_key] = Hash.new { |line_map, line_key| line_map[line_key] = [] } }
+      @instrumented_lines = Hash.new { |map, key| map[key] = {} }
       @coverage_available = false
       @started_coverage = false
-      @kill_history = Hash.new { |h, k| h[k] = [] }
-      @line_kill_history = Hash.new { |h, k| h[k] = [] }
+      @kill_history = Hash.new { |map, key| map[key] = [] }
+      @line_kill_history = Hash.new { |map, key| map[key] = [] }
       @canonical_path_cache = {}
       @coverage_key_map = {}
       @spec_indices_cache = {}
@@ -83,12 +81,8 @@ module Hurui
     end
 
     def load_specs(spec_files)
-      # Disable Bootsnap's ISeq compile cache before starting Coverage so Rails apps
-      # with `bootsnap/setup` do not raise `should not compile with coverage`.
       ENV["DISABLE_BOOTSNAP_COMPILE_CACHE"] ||= "1"
 
-      # Start Ruby Coverage BEFORE loading preload & spec files so target source files
-      # are instrumented when required/autoloaded.
       start_coverage!
 
       %w[lib spec].each do |dir|
@@ -101,12 +95,11 @@ module Hurui
       preload = @config.effective_preload
       require File.expand_path(preload) if preload && File.exist?(preload)
 
-      # Reset RSpec world cleanly so only requested spec files are registered.
       RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
       RSpec.configuration.reporter = @null_reporter if RSpec.configuration.respond_to?(:reporter=)
 
-      unique_files = Array(spec_files).map { |f| canonical_path(f) }.uniq.select { |f| File.exist?(f) }
-      unique_files.each { |f| load(f) }
+      unique_files = Array(spec_files).map { |file| canonical_path(file) }.uniq.select { |file| File.exist?(file) }
+      unique_files.each { |file| load(file) }
       @loaded_spec_files = unique_files
 
       collect_examples!
@@ -129,9 +122,9 @@ module Hurui
         DbIsolation.after_fork(worker_index: 0, total_workers: 1)
         ok = run_baseline(target_files: target_files)
         plain_cov = {}
-        @line_coverage.each { |f, m| plain_cov[f] = {}.merge(m) }
+        @line_coverage.each { |file, lines_map| plain_cov[file] = {}.merge(lines_map) }
         plain_inst = {}
-        @instrumented_lines.each { |f, m| plain_inst[f] = {}.merge(m) }
+        @instrumented_lines.each { |file, lines_map| plain_inst[file] = {}.merge(lines_map) }
         payload = {
           ok: ok,
           baseline_duration: @baseline_duration,
@@ -147,11 +140,11 @@ module Hurui
         w_io.flush
         w_io.close
         exit!(0)
-      rescue Exception => e # rubocop:disable Lint/RescueException
+      rescue Exception => error # rubocop:disable Lint/RescueException
         payload = {
           ok: false,
           baseline_duration: 0.0,
-          baseline_failures: [{ id: "baseline", error: "#{e.class}: #{e.message}" }],
+          baseline_failures: [{ id: "baseline", error: "#{error.class}: #{error.message}" }],
           example_durations: [],
           line_coverage: {},
           instrumented_lines: {},
@@ -207,12 +200,12 @@ module Hurui
       @example_durations = payload[:example_durations]
       @coverage_available = payload[:coverage_available]
 
-      @line_coverage = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
+      @line_coverage = Hash.new { |file_map, file_key| file_map[file_key] = Hash.new { |line_map, line_key| line_map[line_key] = [] } }
       payload[:line_coverage].each do |file, lines_map|
         lines_map.each { |ln, idxs| @line_coverage[file][ln] = idxs }
       end
 
-      @instrumented_lines = Hash.new { |h, k| h[k] = {} }
+      @instrumented_lines = Hash.new { |map, key| map[key] = {} }
       payload[:instrumented_lines].each do |file, inst_map|
         @instrumented_lines[file] = inst_map
       end
@@ -224,7 +217,7 @@ module Hurui
     # durations, and record per-example line coverage for all `target_files`.
     def run_baseline(target_files:) # rubocop:disable Naming/PredicateMethod
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      abs_targets = Array(target_files).map { |f| canonical_path(f) }.uniq
+      abs_targets = Array(target_files).map { |file| canonical_path(file) }.uniq
       start_coverage! unless @coverage_available
 
       $__hurui_m = 0
@@ -312,7 +305,6 @@ module Hurui
           }
         end
 
-        # Verify with `$__hurui_m = 0` probe when Schemata is active to rule out state poisoning.
         if probe_on_kill && schemata_active && !probe_clean?(entry)
           return {
             status: :poisoned,
@@ -335,10 +327,9 @@ module Hurui
         end
       end
 
-      # Confirmation pass on remaining non-covering examples when single-line proof does not apply.
       if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
         remaining = all_indices - covering
-        remaining.sort_by! { |i| @example_durations[i] || 0.0 }
+        remaining.sort_by! { |idx| @example_durations[idx] || 0.0 }
         remaining.each do |idx|
           entry = @entries[idx]
           examples_run += 1
@@ -422,8 +413,8 @@ module Hurui
       idx = 0
       walk_groups = lambda do |group|
         ctx_hooks = group_has_context_hooks?(group)
-        ancestor_files = group.parent_groups.filter_map do |g|
-          raw = g.metadata[:absolute_file_path] || g.file_path
+        ancestor_files = group.parent_groups.filter_map do |ancestor|
+          raw = ancestor.metadata[:absolute_file_path] || ancestor.file_path
           canonical_path(raw) if raw
         end
         root_spec_file = ancestor_files.last
@@ -449,7 +440,7 @@ module Hurui
         group.children.each { |child| walk_groups.call(child) }
       end
 
-      RSpec.world.example_groups.each { |g| walk_groups.call(g) }
+      RSpec.world.example_groups.each { |group| walk_groups.call(group) }
     end
 
     def group_has_context_hooks?(group)
@@ -457,17 +448,17 @@ module Hurui
       return false unless hooks
 
       ancestors = group.parent_groups
-      ancestors.any? do |g|
-        h = g.hooks
-        next false unless h
+      ancestors.any? do |ancestor|
+        ancestor_hooks = ancestor.hooks
+        next false unless ancestor_hooks
 
         before_hooks = begin
-          h.send(:hooks_for, :before, :context)
+          ancestor_hooks.send(:hooks_for, :before, :context)
         rescue StandardError
           []
         end
         after_hooks = begin
-          h.send(:hooks_for, :after, :context)
+          ancestor_hooks.send(:hooks_for, :after, :context)
         rescue StandardError
           []
         end
@@ -497,8 +488,8 @@ module Hurui
     def run_example_with_hooks(entry)
       transition_context_stack!(entry) if entry.has_context_hooks || !@active_context_stack.empty?
       run_example_raw(entry)
-    rescue Exception => e # rubocop:disable Lint/RescueException
-      [false, e]
+    rescue Exception => error # rubocop:disable Lint/RescueException
+      [false, error]
     end
 
     def run_example_raw(entry)
@@ -511,8 +502,8 @@ module Hurui
       passed = ex.run(instance, @null_reporter)
       exc = ex.exception
       [passed && exc.nil?, exc]
-    rescue Exception => e # rubocop:disable Lint/RescueException
-      [false, e]
+    rescue Exception => error # rubocop:disable Lint/RescueException
+      [false, error]
     end
 
     def reset_example!(example)
@@ -533,9 +524,9 @@ module Hurui
 
     def resolved_spec_indices(spec_files)
       @spec_indices_cache[spec_files] ||= begin
-        all_indices = Array(spec_files).flat_map { |f| @entries_by_spec[canonical_path(f)] || [] }.uniq
-        allowed_set = all_indices.to_h { |i| [i, true] }
-        any_context_hooks = all_indices.any? { |i| @entries[i].has_context_hooks }
+        all_indices = Array(spec_files).flat_map { |file| @entries_by_spec[canonical_path(file)] || [] }.uniq
+        allowed_set = all_indices.to_h { |idx| [idx, true] }
+        any_context_hooks = all_indices.any? { |idx| @entries[idx].has_context_hooks }
         [all_indices, allowed_set, any_context_hooks]
       end
     end
@@ -552,32 +543,26 @@ module Hurui
         idxs = file_map[ln]
         next unless idxs
 
-        idxs.each { |i| found[i] = true if allowed_set[i] }
+        idxs.each { |idx| found[idx] = true if allowed_set[idx] }
       end
 
-      # Ruby's Coverage only instruments certain lines (leaving `def` headers and continuation lines
-      # of multiline calls/hashes as `nil`). If none of the mutated lines were separately instrumented,
-      # inherit coverage from the nearest preceding instrumented line in the same subject (or the whole
-      # subject for `def` header parameter mutations).
       if found.empty? && (subj_range = @subject_line_ranges[mutation.subject_name])
         if mutation.line == subj_range.begin
-          # `def foo(x = 1)` header lines only increment at class load time, never on invocation.
           subj_range.each do |ln|
             idxs = file_map[ln]
             next unless idxs
 
-            idxs.each { |i| found[i] = true if allowed_set[i] }
+            idxs.each { |idx| found[idx] = true if allowed_set[idx] }
           end
         else
           inst = @instrumented_lines[abs_file]
           any_instrumented = (mutation.line..mutation.end_line).any? { |ln| inst[ln] }
           unless any_instrumented
-            # Walk upward inside the subject to find the statement's instrumented start line.
             ln = mutation.line - 1
             while ln >= subj_range.begin
               if inst[ln]
                 idxs = file_map[ln]
-                idxs&.each { |i| found[i] = true if allowed_set[i] }
+                idxs&.each { |idx| found[idx] = true if allowed_set[idx] }
                 break
               end
               ln -= 1
@@ -595,7 +580,7 @@ module Hurui
       line_killers = @line_kill_history[[subject_name, line]]
       subj_killers = @kill_history[subject_name]
 
-      return indices.sort_by { |i| @example_durations[i] || 0.0 } if line_killers.empty? && subj_killers.empty?
+      return indices.sort_by { |idx| @example_durations[idx] || 0.0 } if line_killers.empty? && subj_killers.empty?
 
       killer_rank = {}
       rank_val = 0
@@ -612,9 +597,9 @@ module Hurui
         rank_val += 1
       end
 
-      indices.sort_by do |i|
-        rank = killer_rank[i]
-        [rank ? 0 : 1, rank || 0, @example_durations[i] || 0.0]
+      indices.sort_by do |idx|
+        rank = killer_rank[idx]
+        [rank ? 0 : 1, rank || 0, @example_durations[idx] || 0.0]
       end
     end
 
@@ -637,7 +622,6 @@ module Hurui
       return true if mutation.line != mutation.end_line
       return true if mutation.whole_body
 
-      # If any non-covering example uses before(:context), be conservative and confirm.
       any_context_hooks
     end
 
@@ -687,16 +671,14 @@ module Hurui
         return abs_path
       end
 
-      # Fallback for symlinked paths (e.g. /var -> /private/var on macOS):
-      # filter by suffix first so we never allocate or call File.realpath on thousands of unrelated files.
       target_base = File.basename(abs_path)
       target_suffix = "/#{target_base}"
-      raw.each_key do |k|
-        next unless k.end_with?(target_suffix) || k == target_base
-        next unless canonical_path(k) == abs_path
+      raw.each_key do |key|
+        next unless key.end_with?(target_suffix) || key == target_base
+        next unless canonical_path(key) == abs_path
 
-        @coverage_key_map[abs_path] = k
-        return k
+        @coverage_key_map[abs_path] = key
+        return key
       end
       nil
     end
@@ -719,14 +701,14 @@ module Hurui
         before = before_snap[path]
         file_map = @line_coverage[path]
         inst_map = @instrumented_lines[path]
-        after.each_with_index do |count, i|
+        after.each_with_index do |count, idx|
           next if count.nil?
 
-          inst_map[i + 1] = true
+          inst_map[idx + 1] = true
           next if count <= 0
 
-          prev = before ? (before[i] || 0) : 0
-          file_map[i + 1] << example_idx if count > prev
+          prev = before ? (before[idx] || 0) : 0
+          file_map[idx + 1] << example_idx if count > prev
         end
       end
     end

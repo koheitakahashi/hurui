@@ -45,17 +45,17 @@ module Hurui
           lines << ""
           lines << "Findings (#{notable.length}):"
           notable.each do |res|
-            m = res.mutation
-            idx = report.source_indices[m.file_path]
+            mutation = res.mutation
+            idx = report.source_indices[mutation.file_path]
             tag = res.status.to_s.upcase
             extra = res.implied_by ? " (implied by ##{res.implied_by})" : ""
             lines << ""
-            lines << "  [#{tag}] #{m.subject_name} (#{m.operator}) at #{m.location}#{extra}"
-            m.diff(idx).each_line(chomp: true) { |dl| lines << "    #{dl}" } if idx
+            lines << "  [#{tag}] #{mutation.subject_name} (#{mutation.operator}) at #{mutation.location}#{extra}"
+            mutation.diff(idx).each_line(chomp: true) { |dl| lines << "    #{dl}" } if idx
             lines << "    Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
             if @config.suggest_tests? && (res.survived? || res.uncovered?)
               lines << "    Suggestion:"
-              Suggestion.for(m).each_line(chomp: true) { |sl| lines << "      #{sl}" }
+              Suggestion.for(mutation).each_line(chomp: true) { |sl| lines << "      #{sl}" }
             end
           end
         end

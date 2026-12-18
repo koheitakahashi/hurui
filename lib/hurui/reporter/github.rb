@@ -42,22 +42,22 @@ module Hurui
       private
 
       def format_annotation(res, report)
-        m = res.mutation
-        idx = report.source_indices[m.file_path]
+        mutation = res.mutation
+        idx = report.source_indices[mutation.file_path]
         level = res.error? || res.timeout? ? "error" : "warning"
         tag = res.status.to_s.upcase
-        title = "[#{tag}] #{m.subject_name} (#{m.operator})"
+        title = "[#{tag}] #{mutation.subject_name} (#{mutation.operator})"
 
         parts = []
-        parts << m.diff(idx) if idx
+        parts << mutation.diff(idx) if idx
         parts << "Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
-        parts << "Suggestion:\n#{Suggestion.for(m)}" if @config.suggest_tests? && (res.survived? || res.uncovered?)
+        parts << "Suggestion:\n#{Suggestion.for(mutation)}" if @config.suggest_tests? && (res.survived? || res.uncovered?)
         body = parts.empty? ? title : parts.join("\n")
 
         props = [
-          "file=#{escape_property(m.file_path)}",
-          "line=#{m.line}",
-          "endLine=#{m.end_line}",
+          "file=#{escape_property(mutation.file_path)}",
+          "line=#{mutation.line}",
+          "endLine=#{mutation.end_line}",
           "title=#{escape_property(title)}"
         ].join(",")
 

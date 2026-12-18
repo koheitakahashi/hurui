@@ -45,7 +45,7 @@ module Hurui
           )
           cm.mutation_ids.each { |id| installed_ids[id] = true }
         rescue StandardError
-          # If a class is dynamically constructed or frozen, mutations fall back cleanly.
+          nil
         end
       end
 
@@ -88,8 +88,6 @@ module Hurui
     end
 
     def self.eval_def_in_module(target_mod, def_source, method_name, visibility, singleton, file_path, start_line, lexical_nesting: [])
-      # For `def self.foo` evaluated inside `mod.singleton_class` or `class << self`,
-      # strip `self.` so it defines on the singleton class cleanly.
       code = if singleton
                def_source.sub(/\A(\s*def\s+)self\./, '\1')
              else
@@ -145,9 +143,9 @@ module Hurui
         next unless matching_subjects && !matching_subjects.empty?
 
         if matching_subjects.length > 1
-          muts.each do |m|
-            owner = matching_subjects.find { |s| m.offset >= s.start_offset && (m.offset + m.length) <= s.end_offset }
-            add_fallback(fallbacks, owner, m) if owner
+          muts.each do |mutation|
+            owner = matching_subjects.find { |subj| mutation.offset >= subj.start_offset && (mutation.offset + mutation.length) <= subj.end_offset }
+            add_fallback(fallbacks, owner, mutation) if owner
           end
           next
         end
@@ -162,13 +160,12 @@ module Hurui
           if compiled
             compiled_methods << compiled
             compiled.mutation_ids.each { |id| schemata_ids[id] = true }
-            fb_muts.each { |m| add_fallback(fallbacks, subject, m, restore_def: compiled.source) }
+            fb_muts.each { |mutation| add_fallback(fallbacks, subject, mutation, restore_def: compiled.source) }
           else
-            # Syntax validation failed for compiled schemata -> fall back safely for all mutations.
-            muts.each { |m| add_fallback(fallbacks, subject, m) }
+            muts.each { |mutation| add_fallback(fallbacks, subject, mutation) }
           end
         else
-          muts.each { |m| add_fallback(fallbacks, subject, m) }
+          muts.each { |mutation| add_fallback(fallbacks, subject, mutation) }
         end
       end
 
@@ -191,12 +188,12 @@ module Hurui
       b_start = subject.body_start_offset
       b_end = subject.body_end_offset
 
-      muts.each do |m|
-        m_end = m.offset + m.length
-        if m.offset >= b_start && m_end <= b_end && local_var_safe?(subject, m)
-          inline << m
+      muts.each do |mutation|
+        m_end = mutation.offset + mutation.length
+        if mutation.offset >= b_start && m_end <= b_end && local_var_safe?(subject, mutation)
+          inline << mutation
         else
-          fb << m
+          fb << mutation
         end
       end
 
@@ -215,11 +212,9 @@ module Hurui
         overlaps_write = write_spans.any? { |ws, we| ws < m_end && m_start < we }
         next unless overlaps_write
 
-        # Safe if another write to `var_name` exists strictly outside the edit span.
         has_other_write = write_spans.any? { |ws, we| we <= m_start || ws >= m_end }
         next if has_other_write
 
-        # Safe if no read of `var_name` exists outside the edit span.
         reads = subject.local_var_reads[var_name]
         next if reads.nil? || reads.empty?
 
@@ -239,11 +234,11 @@ module Hurui
 
       valid = []
       rejected = []
-      inline_muts.each do |m|
-        if compile_subject(subject, [m])
-          valid << m
+      inline_muts.each do |mutation|
+        if compile_subject(subject, [mutation])
+          valid << mutation
         else
-          rejected << m
+          rejected << mutation
         end
       end
 
@@ -258,31 +253,29 @@ module Hurui
       body_end = subject.body_end_offset
       stmts = subject.statement_spans
 
-      by_stmt = Hash.new { |h, k| h[k] = [] }
+      by_stmt = Hash.new { |map, key| map[key] = [] }
       whole_body = []
 
-      muts.each do |m|
-        if m.whole_body
-          whole_body << m
+      muts.each do |mutation|
+        if mutation.whole_body
+          whole_body << mutation
           next
         end
 
-        m_end = m.offset + m.length
-        stmt_idx = stmts.index { |s, e| m.offset >= s && m_end <= e }
+        m_end = mutation.offset + mutation.length
+        stmt_idx = stmts.index { |stmt_start, stmt_end| mutation.offset >= stmt_start && m_end <= stmt_end }
 
         if stmt_idx
           st_s, st_e = stmts[stmt_idx]
           is_last = (stmt_idx + 1 == stmts.length) && stmts.length > 1
-          empties = m.offset == st_s && m_end == st_e && m.replacement.strip.empty?
+          empties = mutation.offset == st_s && m_end == st_e && mutation.replacement.strip.empty?
           if is_last && empties
-            # Promote last-statement deletion to whole-body switch so Ruby return value
-            # becomes the previous statement rather than `nil`.
-            whole_body << m
+            whole_body << mutation
           else
-            by_stmt[stmt_idx] << m
+            by_stmt[stmt_idx] << mutation
           end
         else
-          whole_body << m
+          whole_body << mutation
         end
       end
 
@@ -317,11 +310,11 @@ module Hurui
         st_s, st_e = stmts[idx]
         body << @source.byteslice(cursor, st_s - cursor)
         body << "case $__hurui_m\n"
-        by_stmt[idx].each do |m|
-          body << "when #{m.id} then begin\n"
-          body << @source.byteslice(st_s, m.offset - st_s)
-          body << m.replacement
-          body << @source.byteslice(m.offset + m.length, st_e - (m.offset + m.length))
+        by_stmt[idx].each do |mutation|
+          body << "when #{mutation.id} then begin\n"
+          body << @source.byteslice(st_s, mutation.offset - st_s)
+          body << mutation.replacement
+          body << @source.byteslice(mutation.offset + mutation.length, st_e - (mutation.offset + mutation.length))
           body << "\nend\n"
         end
         body << "else begin\n"
@@ -335,11 +328,11 @@ module Hurui
                    body
                  else
                    wrapped = +"case $__hurui_m\n"
-                   whole_body.each do |m|
-                     wrapped << "when #{m.id} then begin\n"
-                     wrapped << @source.byteslice(body_start, m.offset - body_start)
-                     wrapped << m.replacement
-                     wrapped << @source.byteslice(m.offset + m.length, body_end - (m.offset + m.length))
+                   whole_body.each do |mutation|
+                     wrapped << "when #{mutation.id} then begin\n"
+                     wrapped << @source.byteslice(body_start, mutation.offset - body_start)
+                     wrapped << mutation.replacement
+                     wrapped << @source.byteslice(mutation.offset + mutation.length, body_end - (mutation.offset + mutation.length))
                      wrapped << "\nend\n"
                    end
                    wrapped << "else begin\n"
@@ -348,9 +341,6 @@ module Hurui
                    wrapped
                  end
 
-      # Method-entry fast-path guard: when a method has multiple statement switches
-      # (or whole-body + statement switches), bypass all per-statement `case $__hurui_m`
-      # dispatches with a single range check whenever another method is being mutated.
       if by_stmt.size >= 2 || (!whole_body.empty? && !by_stmt.empty?)
         min_id, max_id = mut_ids.minmax
         cond = min_id == max_id ? "$__hurui_m == #{min_id}" : "$__hurui_m && $__hurui_m >= #{min_id} && $__hurui_m <= #{max_id}"

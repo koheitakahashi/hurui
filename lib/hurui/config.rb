@@ -59,16 +59,15 @@ module Hurui
       skip_config = options.delete(:skip_config_file)
       @config_file = options.delete(:config_file)
       file_opts = skip_config ? {} : load_config_file(@config_file)
-      # Preserve explicit false values (e.g., preload: false, baseline: false)
       merged = DEFAULTS.merge(file_opts)
-      options.each { |k, v| merged[k] = v unless v.nil? }
+      options.each { |key, value| merged[key] = value unless value.nil? }
 
       raw_targets, parsed_ranges = parse_target_files_and_ranges(merged[:target_files])
       @target_files = raw_targets
-      @exclude = Array(merged[:exclude]).map { |p| normalize_path(p.to_s) }.reject(&:empty?).uniq
+      @exclude = Array(merged[:exclude]).map { |pattern| normalize_path(pattern.to_s) }.reject(&:empty?).uniq
       @line_ranges = merge_line_ranges(merged[:line_ranges] || {}, parsed_ranges)
 
-      @spec_files = Array(merged[:spec_files]).map { |p| normalize_path(p.to_s) }.uniq
+      @spec_files = Array(merged[:spec_files]).map { |path| normalize_path(path.to_s) }.uniq
       @spec_mappings = normalize_mappings(merged[:spec_mappings])
       @spec_pattern = merged[:spec_pattern]
       @since = merged[:since]
@@ -143,7 +142,7 @@ module Hurui
       return nil if @preload == false
       return @preload if @preload
 
-      %w[spec/rails_helper.rb spec/spec_helper.rb].find { |p| File.exist?(p) }
+      %w[spec/rails_helper.rb spec/spec_helper.rb].find { |path| File.exist?(path) }
     end
 
     def effective_timeout(baseline_sec = nil, worker_count: 1)
@@ -197,14 +196,14 @@ module Hurui
 
                explicit_path
              else
-               CONFIG_FILES.find { |f| File.exist?(f) }
+               CONFIG_FILES.find { |file| File.exist?(file) }
              end
       return {} unless path
 
       raw = YAML.safe_load_file(path, permitted_classes: [Symbol]) || {}
       raw.transform_keys(&:to_sym)
-    rescue Psych::SyntaxError => e
-      raise Hurui::Error, "Invalid YAML in #{path}: #{e.message}"
+    rescue Psych::SyntaxError => error
+      raise Hurui::Error, "Invalid YAML in #{path}: #{error.message}"
     end
 
     def parse_target_files_and_ranges(entries)
@@ -212,22 +211,22 @@ module Hurui
       ranges = {}
       Array(entries).each do |entry|
         str = entry.to_s
-        if (m = str.match(/\A(.+\.rb):(\d+)(?:-(\d*))?\z/))
-          path = normalize_path(m[1])
-          s = m[2].to_i
-          e = if m[3].nil?
-                s
-              elsif m[3].empty?
-                Float::INFINITY
-              else
-                m[3].to_i
-              end
+        if (match = str.match(/\A(.+\.rb):(\d+)(?:-(\d*))?\z/))
+          path = normalize_path(match[1])
+          start_line = match[2].to_i
+          end_line = if match[3].nil?
+                       start_line
+                     elsif match[3].empty?
+                       Float::INFINITY
+                     else
+                       match[3].to_i
+                     end
           files << path
-          (ranges[path] ||= []) << (s..e)
+          (ranges[path] ||= []) << (start_line..end_line)
         else
           path = normalize_path(str)
           if File.directory?(path)
-            Dir.glob(File.join(path, "**", "*.rb")).each { |f| files << normalize_path(f) }
+            Dir.glob(File.join(path, "**", "*.rb")).each { |file| files << normalize_path(file) }
           else
             files << path
           end
@@ -237,9 +236,9 @@ module Hurui
     end
 
     def merge_line_ranges(base, extra)
-      merged = base.transform_keys { |k| normalize_path(k.to_s) }
-      extra.each do |k, v|
-        merged[k] = (merged[k] || []) + v
+      merged = base.transform_keys { |key| normalize_path(key.to_s) }
+      extra.each do |key, value|
+        merged[key] = (merged[key] || []) + value
       end
       merged
     end
@@ -247,8 +246,8 @@ module Hurui
     def normalize_mappings(raw)
       return {} unless raw.is_a?(Hash)
 
-      raw.each_with_object({}) do |(k, v), acc|
-        acc[normalize_path(k.to_s)] = Array(v).map { |p| normalize_path(p.to_s) }
+      raw.each_with_object({}) do |(key, value), acc|
+        acc[normalize_path(key.to_s)] = Array(value).map { |path| normalize_path(path.to_s) }
       end
     end
 

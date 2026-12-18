@@ -4,7 +4,7 @@ module Hurui
   # Outcome of executing a single mutation.
   MutationResult = Data.define(
     :mutation,
-    :status, # :killed, :survived, :uncovered, :timeout, :error, :unresolved
+    :status,
     :duration,
     :killing_test,
     :examples_run,
@@ -75,8 +75,8 @@ module Hurui
     end
 
     def score
-      d = denominator
-      d.zero? ? 1.0 : killed.to_f / d
+      denom = denominator
+      denom.zero? ? 1.0 : killed.to_f / denom
     end
 
     def mutations_per_second

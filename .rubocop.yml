@@ -1,3 +1,7 @@
+require:
+  - ./rubocop/cop/hurui/no_single_char_variable.rb
+  - ./rubocop/cop/hurui/no_inline_comments.rb
+
 AllCops:
   TargetRubyVersion: 3.3
   NewCops: enable
@@ -5,6 +9,15 @@ AllCops:
   Exclude:
     - "vendor/**/*"
     - "tmp/**/*"
+
+Hurui/NoSingleCharVariable:
+  Enabled: true
+
+Hurui/NoInlineComments:
+  Enabled: true
+
+Naming/RescuedExceptionsVariableName:
+  PreferredName: error
 
 Style/StringLiterals:
   EnforcedStyle: double_quotes

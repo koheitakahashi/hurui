@@ -52,24 +52,24 @@ module Hurui
 
       def serialize_list(results, report, include_suggestion: false)
         results.map do |res|
-          m = res.mutation
-          idx = report.source_indices[m.file_path]
+          mutation = res.mutation
+          idx = report.source_indices[mutation.file_path]
           item = {
-            id: m.id,
-            subject: m.subject_name,
-            operator: m.operator.to_s,
-            file: m.file_path,
-            line: m.line,
-            end_line: m.end_line,
+            id: mutation.id,
+            subject: mutation.subject_name,
+            operator: mutation.operator.to_s,
+            file: mutation.file_path,
+            line: mutation.line,
+            end_line: mutation.end_line,
             status: res.status.to_s,
             duration: res.duration.round(4),
-            diff: idx ? m.diff(idx) : nil
+            diff: idx ? mutation.diff(idx) : nil
           }
           item[:killing_test] = res.killing_test if res.killing_test
           item[:examples_run] = res.examples_run if res.examples_run.positive?
           item[:implied_by] = res.implied_by if res.implied_by
           item[:error] = res.error_message if res.error_message
-          item[:suggestion] = Suggestion.for(m) if include_suggestion && @config.suggest_tests?
+          item[:suggestion] = Suggestion.for(mutation) if include_suggestion && @config.suggest_tests?
           item
         end
       end

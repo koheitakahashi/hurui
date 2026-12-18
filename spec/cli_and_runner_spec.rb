@@ -37,8 +37,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       end
     RUBY
 
-    # Intentionally weak on `total <= 0` boundary (doesn't test total == 0)
-    # and completely omits `untouched_method` so we test killed, survived, and uncovered!
     File.write(File.join(dir, "spec/pricing_spec.rb"), <<~RUBY)
       # frozen_string_literal: true
 
@@ -67,23 +65,20 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
     Dir.mktmpdir do |dir|
       create_sample_project(dir)
 
-      # 1. JSON report
       out, err, status = run_hurui("run", "lib/pricing.rb", "--format", "json", "--suggest-tests", "--no-progress", chdir: dir)
       expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
 
       data = JSON.parse(out)
       expect(data["summary"]["killed"]).to be > 10
-      expect(data["summary"]["survived"]).to be >= 1 # `<=` -> `<` boundary survives (total == 0 not tested)
-      expect(data["summary"]["uncovered"]).to be >= 1 # `untouched_method` is uncovered
+      expect(data["summary"]["survived"]).to be >= 1
+      expect(data["summary"]["uncovered"]).to be >= 1
       expect(data["survived"].first["suggestion"]).to include("it \"covers")
 
-      # 2. Text report with --min-score failing gate
       out_txt, _err, st_fail = run_hurui("run", "lib/pricing.rb", "--min-score", "0.99", "--no-progress", chdir: dir)
       expect(st_fail.exitstatus).to eq(1)
       expect(out_txt).to include("FAIL")
       expect(out_txt).to include("Minimum score 99.00% not met")
 
-      # 3. HTML report to --output file
       html_path = File.join(dir, "report.html")
       _out_h, err_h, st_h = run_hurui("run", "lib/pricing.rb", "--format", "html", "--output", html_path, "--no-progress", chdir: dir)
       expect(st_h.exitstatus).to eq(0), "stderr: #{err_h}"
@@ -98,19 +93,16 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
     Dir.mktmpdir do |dir|
       create_sample_project(dir)
 
-      # init
       out_init, _, st_init = run_hurui("init", chdir: dir)
       expect(st_init.exitstatus).to eq(0)
       expect(out_init).to include("Created .hurui.yml")
       expect(File.exist?(File.join(dir, ".hurui.yml"))).to be(true)
 
-      # subjects
       out_subj, _, st_subj = run_hurui("subjects", "lib/pricing.rb", chdir: dir)
       expect(st_subj.exitstatus).to eq(0)
       expect(out_subj).to include("Pricing#discount")
       expect(out_subj).to include("Pricing#untouched_method")
 
-      # incremental: first run warms cache, second run hits 100% cache
       out1, _, st1 = run_hurui("run", "lib/pricing.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
       expect(st1.exitstatus).to eq(0)
       expect(JSON.parse(out1).dig("summary", "cached")).to eq(0)
@@ -120,11 +112,10 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       d2 = JSON.parse(out2)
       expect(d2.dig("summary", "cached")).to eq(d2.dig("summary", "total"))
 
-      # probe-first
       out_p, _, st_p = run_hurui("run", "lib/pricing.rb", "--probe-first", "--no-skip-uncovered", "--format", "json", "--no-progress", chdir: dir)
       expect(st_p.exitstatus).to eq(0)
       dp = JSON.parse(out_p)
-      expect(dp["survived"].any? { |s| !s["implied_by"].nil? }).to be(true)
+      expect(dp["survived"].any? { |survivor| !survivor["implied_by"].nil? }).to be(true)
     end
   end
 
@@ -156,7 +147,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
         end
       RUBY
 
-      # Mutating `i += 1` -> `i -= 1` or deleting `i += 1` triggers an infinite loop!
       out, err, status = run_hurui("run", "lib/looper.rb", "-t", "0.4", "-j", "2", "--format", "json", "--no-progress", chdir: dir)
       expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
 
@@ -195,9 +185,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
         end
       RUBY
 
-      # Mutating `==` -> `!=` sets `$poison_flag = true` on x == 1, poisoning that worker.
-      # Self-healing must detect probe failure ($__hurui_m = 0 still fails!), respawn a clean
-      # worker, and NOT produce false kills on subsequent mutations.
       out, err, status = run_hurui("run", "lib/poisoner.rb", "-j", "1", "--format", "json", "--no-progress", chdir: dir)
       expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
       data = JSON.parse(out)
@@ -213,14 +200,12 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       system("git", "add", ".", chdir: dir)
       system("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init", chdir: dir)
 
-      # Modify only line 7 (`rate = vip ? 20 : 10` -> `rate = vip ? 25 : 10`) and update spec
       File.write(File.join(dir, "lib/pricing.rb"), File.read(File.join(dir, "lib/pricing.rb")).sub("20 : 10", "25 : 10"))
       File.write(File.join(dir, "spec/pricing_spec.rb"), File.read(File.join(dir, "spec/pricing_spec.rb")).sub("eq(40)", "eq(50)"))
 
       out, err, status = run_hurui("run", "--since", "HEAD", "--format", "json", "--no-progress", chdir: dir)
       expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
       data = JSON.parse(out)
-      # Only line 7 mutations should be generated (not untouched_method!)
       expect(data.dig("summary", "uncovered")).to eq(0)
       expect(data.dig("summary", "total")).to be_between(2, 12)
       expect(data.dig("summary", "killed")).to eq(data.dig("summary", "total"))
@@ -270,7 +255,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       out, err, status = run_hurui("run", "lib/multiline_svc.rb", "-j", "2", "--format", "json", "--no-progress", chdir: dir)
       expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
 
-      # Must be pure parseable JSON despite puts during preload and worker runs!
       data = JSON.parse(out)
       expect(data["baseline_failed"]).to be(false)
       expect(data.dig("summary", "uncovered")).to eq(0)
@@ -415,7 +399,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data.dig("summary", "uncovered")).to eq(data.dig("summary", "total"))
       expect(data.dig("summary", "errors")).to eq(0)
 
-      # Second incremental run hits 100% cache even when all mutations were pre-filtered as uncovered
       out2, err2, status2 = run_hurui("run", "lib/unused.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
       expect(status2.exitstatus).to eq(0), "stderr: #{err2}\nstdout: #{out2}"
       data2 = JSON.parse(out2)
@@ -428,8 +411,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
     Dir.mktmpdir do |dir|
       create_sample_project(dir)
 
-      # With --probe-first --no-skip-uncovered --fail-fast 1, `untouched_method`'s probe survives,
-      # so regular mutations for `discount` must NOT be executed after the probe wave hits the limit.
       out, err, status = run_hurui(
         "run", "lib/pricing.rb",
         "--probe-first", "--no-skip-uncovered", "--fail-fast", "1", "-j", "1",
@@ -440,7 +421,6 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       data = JSON.parse(out)
       expect(data.dig("summary", "errors")).to eq(0)
       expect(data.dig("summary", "survived")).to be >= 1
-      # Only the 1 probe on `discount` could have been killed; none of `discount`'s regular mutations ran.
       expect(data.dig("summary", "killed")).to be <= 1
     end
   end
