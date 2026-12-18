@@ -76,11 +76,11 @@ module Hurui
 
     def score
       d = denominator
-      d == 0 ? 1.0 : killed.to_f / d
+      d.zero? ? 1.0 : killed.to_f / d
     end
 
     def mutations_per_second
-      @duration > 0 ? total / @duration : 0.0
+      @duration.positive? ? total / @duration : 0.0
     end
 
     def passed?(min_score: 0.0)

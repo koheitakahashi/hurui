@@ -258,6 +258,7 @@ module Hurui
 
     class Visitor < Prism::Visitor
       def initialize(mutator)
+        super()
         @m = mutator
       end
 

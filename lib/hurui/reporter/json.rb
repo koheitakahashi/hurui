@@ -43,9 +43,7 @@ module Hurui
           errors: serialize_list(report.error_results, report)
         }
 
-        if @config.verbose?
-          payload[:killed] = serialize_list(report.results.select(&:killed?), report)
-        end
+        payload[:killed] = serialize_list(report.results.select(&:killed?), report) if @config.verbose?
 
         "#{JSON.pretty_generate(payload)}\n"
       end
@@ -68,7 +66,7 @@ module Hurui
             diff: idx ? m.diff(idx) : nil
           }
           item[:killing_test] = res.killing_test if res.killing_test
-          item[:examples_run] = res.examples_run if res.examples_run > 0
+          item[:examples_run] = res.examples_run if res.examples_run.positive?
           item[:implied_by] = res.implied_by if res.implied_by
           item[:error] = res.error_message if res.error_message
           item[:suggestion] = Suggestion.for(m) if include_suggestion && @config.suggest_tests?

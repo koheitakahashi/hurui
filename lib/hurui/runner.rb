@@ -45,9 +45,7 @@ module Hurui
       id_counter = [0]
 
       @config.target_files.each do |file|
-        unless File.exist?(file)
-          raise Hurui::Error, "Target file not found: #{file}"
-        end
+        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(file)
 
         source = File.read(file)
         index = SourceIndex.new(source)
@@ -299,8 +297,8 @@ module Hurui
     end
 
     def render_progress(done, total)
-      pct = total > 0 ? (done * 100.0 / total) : 100.0
-      @stderr.print(format("\r[hurui] %d/%d (%.1f%%)", done, total, pct))
+      pct = total.positive? ? (done * 100.0 / total) : 100.0
+      @stderr.print(format("\r[hurui] %<done>d/%<total>d (%<pct>.1f%%)", done: done, total: total, pct: pct))
       @stderr.flush
     end
   end

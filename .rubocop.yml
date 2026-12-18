@@ -39,41 +39,11 @@ Metrics/BlockLength:
 Metrics/ParameterLists:
   Enabled: false
 
-Layout/LineLength:
-  Max: 180
-
-Style/NumericPredicate:
-  Enabled: false
-
-Style/FormatStringToken:
-  Enabled: false
-
-Style/IfUnlessModifier:
-  Enabled: false
-
-Style/WhileUntilModifier:
-  Enabled: false
-
-Style/RescueModifier:
-  Enabled: false
-
-Style/FetchEnvVar:
-  Enabled: false
-
-Naming/MethodParameterName:
-  Enabled: false
-
-Naming/PredicateMethod:
-  Enabled: false
-
-Naming/PredicatePrefix:
-  Enabled: false
-
 Metrics/BlockNesting:
   Max: 5
 
-Lint/MissingSuper:
-  Enabled: false
+Layout/LineLength:
+  Max: 180
 
 Style/GlobalVars:
   AllowedVariables:

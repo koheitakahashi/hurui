@@ -25,22 +25,20 @@ module Hurui
 
         lines << "Hurui v#{Hurui::VERSION} — #{status_label} (score: #{pct})"
         lines << ("-" * 64)
-        lines << format(
-          "Total: %d | Killed: %d | Survived: %d | Uncovered: %d | Timeout: %d | Error: %d",
-          report.total, report.killed, report.survived, report.uncovered, report.timeouts, report.errors
-        )
+        lines << "Total: #{report.total} | Killed: #{report.killed} | Survived: #{report.survived} | " \
+                 "Uncovered: #{report.uncovered} | Timeout: #{report.timeouts} | Error: #{report.errors}"
         mps = report.mutations_per_second
         mps_str = mps >= 10.0 ? format("%.0f", mps) : format("%.2f", mps)
         lines << format(
-          "Duration: %.3fs (plan: %.3fs, base: %.3fs, exec: %.3fs) | %s mut/s",
-          report.duration,
-          report.phases[:planning].to_f,
-          report.phases[:baseline].to_f,
-          report.phases[:execution].to_f,
-          mps_str
+          "Duration: %<dur>.3fs (plan: %<plan>.3fs, base: %<base>.3fs, exec: %<exec>.3fs) | %<mps>s mut/s",
+          dur: report.duration,
+          plan: report.phases[:planning].to_f,
+          base: report.phases[:baseline].to_f,
+          exec: report.phases[:execution].to_f,
+          mps: mps_str
         )
-        lines << "Cached: #{report.cached_count} mutations (incremental)" if report.cached_count > 0
-        lines << "Unresolved: #{report.unresolved} mutations (no matching spec)" if report.unresolved > 0
+        lines << "Cached: #{report.cached_count} mutations (incremental)" if report.cached_count.positive?
+        lines << "Unresolved: #{report.unresolved} mutations (no matching spec)" if report.unresolved.positive?
 
         notable = report.survived_results + report.uncovered_results + report.timeout_results + report.error_results
         if notable.any?
@@ -53,9 +51,7 @@ module Hurui
             extra = res.implied_by ? " (implied by ##{res.implied_by})" : ""
             lines << ""
             lines << "  [#{tag}] #{m.subject_name} (#{m.operator}) at #{m.location}#{extra}"
-            if idx
-              m.diff(idx).each_line(chomp: true) { |dl| lines << "    #{dl}" }
-            end
+            m.diff(idx).each_line(chomp: true) { |dl| lines << "    #{dl}" } if idx
             lines << "    Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
             if @config.suggest_tests? && (res.survived? || res.uncovered?)
               lines << "    Suggestion:"
@@ -64,9 +60,13 @@ module Hurui
           end
         end
 
-        if @config.min_score > 0 && !report.passed?(min_score: @config.min_score)
+        if @config.min_score.positive? && !report.passed?(min_score: @config.min_score)
           lines << ""
-          lines << format("Minimum score %.2f%% not met (actual: %.2f%%).", @config.min_score * 100.0, report.score * 100.0)
+          lines << format(
+            "Minimum score %<min>.2f%% not met (actual: %<actual>.2f%%).",
+            min: @config.min_score * 100.0,
+            actual: report.score * 100.0
+          )
         end
 
         "#{lines.join("\n")}\n"
