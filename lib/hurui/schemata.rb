@@ -131,7 +131,7 @@ module Hurui
 
     def initialize(source:, subjects:, mutations:)
       @source = source
-      @subjects_by_name = subjects.each_with_object({}) { |s, h| h[s.name] = s }
+      @subjects_by_name = subjects.group_by(&:name)
       @mutations_by_subject = mutations.group_by(&:subject_name)
     end
 
@@ -141,8 +141,18 @@ module Hurui
       fallbacks = {}
 
       @mutations_by_subject.each do |subject_name, muts|
-        subject = @subjects_by_name[subject_name]
-        next unless subject
+        matching_subjects = @subjects_by_name[subject_name]
+        next unless matching_subjects && !matching_subjects.empty?
+
+        if matching_subjects.length > 1
+          muts.each do |m|
+            owner = matching_subjects.find { |s| m.offset >= s.start_offset && (m.offset + m.length) <= s.end_offset }
+            add_fallback(fallbacks, owner, m) if owner
+          end
+          next
+        end
+
+        subject = matching_subjects.first
 
         if schemata_eligible_subject?(subject)
           inline_muts, fb_muts = partition_mutations(subject, muts)
@@ -316,6 +326,8 @@ module Hurui
       def_start = subject.start_offset
       orig_def = @source.byteslice(def_start, subject.end_offset - def_start)
       rel_off = m.offset - def_start
+      return if rel_off < 0 || (rel_off + m.length) > orig_def.bytesize
+
       mut_def = +""
       mut_def << orig_def.byteslice(0, rel_off)
       mut_def << m.replacement
