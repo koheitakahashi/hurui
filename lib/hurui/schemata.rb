@@ -120,7 +120,7 @@ module Hurui
           if compiled
             compiled_methods << compiled
             compiled.mutation_ids.each { |id| schemata_ids[id] = true }
-            fb_muts.each { |m| add_fallback(fallbacks, subject, m) }
+            fb_muts.each { |m| add_fallback(fallbacks, subject, m, restore_def: compiled.source) }
           else
             # Syntax validation failed for compiled schemata -> fall back safely for all mutations.
             muts.each { |m| add_fallback(fallbacks, subject, m) }
@@ -280,7 +280,7 @@ module Hurui
       wrapped
     end
 
-    def add_fallback(fallbacks, subject, m)
+    def add_fallback(fallbacks, subject, m, restore_def: nil)
       def_start = subject.start_offset
       orig_def = @source.byteslice(def_start, subject.end_offset - def_start)
       rel_off = m.offset - def_start
@@ -298,7 +298,7 @@ module Hurui
         file_path: subject.file_path,
         start_line: subject.start_line,
         mutated_def: mut_def,
-        original_def: orig_def
+        original_def: restore_def || orig_def
       )
     end
   end

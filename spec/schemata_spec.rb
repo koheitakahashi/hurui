@@ -96,7 +96,14 @@ RSpec.describe Hurui::Schemata do
 
     described_class.restore_fallback(fb)
     expect(obj.run).to eq(11)
+
+    # Restoring fallback must preserve compiled Schemata switching for sibling mutations on the same method!
+    arith = muts.find { |m| m.operator == :arithmetic_operator }
+    expect(plan.schemata?(arith.id)).to be(true)
+    $__hurui_m = arith.id
+    expect(obj.run).to eq(9)
   ensure
+    $__hurui_m = 0
     Object.send(:remove_const, :HuruiLocalVarGuardSample) if defined?(HuruiLocalVarGuardSample)
   end
 end
