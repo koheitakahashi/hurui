@@ -4,17 +4,7 @@ module Hurui
   # Transparent Sorbet (`sorbet-runtime`) compatibility layer for Mutant Schemata
   # and fallback method redefinition.
   #
-  # When `sorbet-runtime` is loaded in the target app:
-  #   1. Captures the existing `T::Private::Methods::Signature` (forcing lazy `sig`
-  #      blocks to resolve if the method has not been called yet).
-  #   2. Evaluates the Schemata or mutated `def` inside
-  #      `T::Private::DeclState.current.without_on_method_added`, safely bypassing
-  #      `final!`, `sig(:final)`, and `override` redefinition checks.
-  #   3. Re-wraps the newly defined method with Sorbet's own
-  #      `CallValidation.wrap_method_if_needed` and re-registers the signature so
-  #      runtime type checks and subsequent fallback/restore cycles stay 100% intact.
-  #
-  # When `sorbet-runtime` is not loaded, this module is a zero-overhead pass-through.
+  # @api private
   module Sorbet
     module_function
 
@@ -22,7 +12,7 @@ module Hurui
       defined?(::T::Private::Methods) && defined?(::T::Private::DeclState)
     end
 
-    def redefine_method(target_mod, method_name, visibility, singleton, &define_block)
+    def redefine_method(target_mod, method_name, visibility, singleton, logger: nil, &define_block)
       unless active?
         define_block.call
         apply_visibility(target_mod, method_name, visibility, singleton)
@@ -30,28 +20,29 @@ module Hurui
       end
 
       method_sym = method_name.to_sym
-      sig = fetch_signature(target_mod, method_sym)
+      sig = fetch_signature(target_mod, method_sym, logger: logger)
 
       T::Private::DeclState.current.without_on_method_added do
         define_block.call
         apply_visibility(target_mod, method_sym, visibility, singleton)
       end
 
-      rewrap_signature(target_mod, method_sym, sig) if sig
+      rewrap_signature(target_mod, method_sym, sig, logger: logger) if sig
     end
 
-    def fetch_signature(target_mod, method_sym)
+    def fetch_signature(target_mod, method_sym, logger: nil)
       return nil unless target_mod.method_defined?(method_sym, false) ||
                         target_mod.private_method_defined?(method_sym, false) ||
                         target_mod.protected_method_defined?(method_sym, false)
 
       unbound = target_mod.instance_method(method_sym)
       T::Private::Methods.signature_for_method(unbound)
-    rescue StandardError
+    rescue StandardError => error
+      logger&.debug("Sorbet fetch_signature failed for #{target_mod}##{method_sym}: #{error.class}: #{error.message}")
       nil
     end
 
-    def rewrap_signature(target_mod, method_sym, sig)
+    def rewrap_signature(target_mod, method_sym, sig, logger: nil)
       return if abstract_signature?(sig)
 
       new_method = target_mod.instance_method(method_sym)
@@ -60,9 +51,10 @@ module Hurui
         T::Private::Methods.send(:unwrap_method, target_mod, sig, new_method)
       elsif defined?(::T::Private::Methods::CallValidation)
         wrapped = T::Private::Methods::CallValidation.wrap_method_if_needed(target_mod, sig, new_method)
-        register_signature(wrapped, sig)
+        register_signature(wrapped, sig, logger: logger)
       end
-    rescue StandardError
+    rescue StandardError => error
+      logger&.warn("Sorbet signature rewrap failed for #{target_mod}##{method_sym}: #{error.class}: #{error.message}")
       nil
     end
 
@@ -72,13 +64,14 @@ module Hurui
       false
     end
 
-    def register_signature(method_obj, sig)
+    def register_signature(method_obj, sig, logger: nil)
       return unless T::Private::Methods.respond_to?(:method_to_key, true)
 
       key = T::Private::Methods.send(:method_to_key, method_obj)
       table = T::Private::Methods.instance_variable_get(:@signatures_by_method)
       table[key] = sig if table.is_a?(Hash)
-    rescue StandardError
+    rescue StandardError => error
+      logger&.debug("Sorbet register_signature failed: #{error.class}: #{error.message}")
       nil
     end
 

@@ -218,4 +218,29 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     expect(res.subjects.map(&:name)).to eq(%w[Demo#b Demo#e Demo.secret])
     expect(res.subjects.find { |subj| subj.name == "Demo.secret" }.visibility).to eq(:private)
   end
+
+  it "supports enable_operators, disable_operators, custom registered operators, and light-profile override" do
+    tier = subjects.first
+    only_cmp = Hurui::Mutator.generate(tier, source, source_index: index, enable_operators: [:comparison_operator])
+    expect(only_cmp).not_to be_empty
+    expect(only_cmp.map(&:operator).uniq).to eq([:comparison_operator])
+
+    no_cmp = Hurui::Mutator.generate(tier, source, source_index: index, disable_operators: [:comparison_operator])
+    expect(no_cmp.map(&:operator)).not_to include(:comparison_operator)
+
+    Hurui.register_operator(:custom_noop_test) do |def_node, mutator|
+      loc = def_node.body.location
+      mutator.emit(operator: :custom_noop_test, offset: loc.start_offset, length: loc.length, replacement: "999", whole_body: true)
+    end
+    begin
+      custom_muts = Hurui::Mutator.generate(tier, source, source_index: index, enable_operators: [:custom_noop_test])
+      expect(custom_muts.map(&:operator)).to eq([:custom_noop_test])
+    ensure
+      Hurui.unregister_operator(:custom_noop_test)
+    end
+
+    light_override = Hurui::Mutator.generate(tier, source, source_index: index, light: true, enable_operators: [:call_to_nil])
+    expect(light_override).not_to be_empty
+    expect(light_override.map(&:operator).uniq).to eq([:call_to_nil])
+  end
 end

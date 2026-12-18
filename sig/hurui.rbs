@@ -1,0 +1,210 @@
+module Hurui
+  VERSION: String
+
+  class Error < StandardError
+  end
+
+  class ConfigurationError < Error
+  end
+
+  class EnvironmentError < Error
+  end
+
+  class UnsupportedPlatformError < Error
+  end
+
+  interface _OutputStream
+    def puts: (*untyped) -> untyped
+    def print: (*untyped) -> untyped
+    def flush: () -> untyped
+  end
+
+  interface _InputStream
+    def each_line: () { (String) -> untyped } -> untyped
+  end
+
+  def self.run: (?Config? config, ?stderr: _OutputStream, ?integration: Integration::Base?, **untyped options) -> RunReport
+  def self.subjects: (?Config? config, ?stderr: _OutputStream, **untyped options) -> Array[Subject]
+  def self.register_reporter: (Symbol | String name, untyped klass) -> Symbol
+  def self.reporters: () -> Array[Symbol]
+  def self.operators: () -> Array[Symbol]
+  def self.register_operator: (Symbol | String name, ?untyped callable) ?{ (untyped, untyped) -> void } -> Symbol
+  def self.unregister_operator: (Symbol | String name) -> untyped
+
+  class Config
+    attr_reader root: String?
+    attr_reader target_files: Array[String]
+    attr_reader exclude: Array[String]
+    attr_reader spec_files: Array[String]
+    attr_reader spec_mappings: Hash[String, Array[String]]
+    attr_reader spec_pattern: String?
+    attr_reader since: String?
+    attr_reader targets: Array[String]
+    attr_reader preload: String | false | nil
+    attr_reader jobs: Integer
+    attr_reader timeout: Float?
+    attr_reader timeout_factor: Float
+    attr_reader timeout_floor: Float
+    attr_reader timeout_ceiling: Float
+    attr_reader format: Symbol
+    attr_reader output: String?
+    attr_reader min_score: Float
+    attr_reader fail_fast: Integer?
+    attr_reader profile: Symbol
+    attr_reader enable_operators: Array[Symbol]
+    attr_reader disable_operators: Array[Symbol]
+    attr_reader skip_sites: Array[String]
+    attr_reader cache_dir: String
+    attr_reader line_ranges: Hash[String, Array[Range[Integer | Float]]]
+
+    def self.load: (**untyped options) -> Config
+    def initialize: (**untyped options) -> void
+    def target: () -> String?
+    def light?: () -> bool
+    def strict?: () -> bool
+    def skip_uncovered?: () -> bool
+    def skip_heredoc_literals?: () -> bool
+    def probe_first?: () -> bool
+    def incremental?: () -> bool
+    def baseline?: () -> bool
+    def stop_on_kill?: () -> bool
+    def fallback_to_full_suite?: () -> bool
+    def copy_worker_databases?: () -> bool
+    def suggest_tests?: () -> bool
+    def progress?: () -> bool
+    def include_killed?: () -> bool
+    def verbose?: () -> bool
+    def debug?: () -> bool
+    def quiet?: () -> bool
+    def color?: (?io: untyped) -> bool
+    def excluded_path?: (String path) -> bool
+    def effective_preload: () -> String?
+    def effective_timeout: (?Float? baseline_sec, ?worker_count: Integer) -> Float
+    def subject_matches_target?: (Subject subject) -> bool
+  end
+
+  class Subject
+    attr_reader file_path: String
+    attr_reader namespace: String
+    attr_reader method_name: String
+    attr_reader visibility: Symbol
+    attr_reader start_line: Integer
+    attr_reader end_line: Integer
+    attr_reader disabled_operators: Array[Symbol]
+
+    def name: () -> String
+    def singleton?: () -> bool
+    def endless?: () -> bool
+    def rescue_clause?: () -> bool
+    def empty_body?: () -> bool
+    def line_range: () -> Range[Integer]
+  end
+
+  class Mutation < Data
+    attr_reader id: Integer
+    attr_reader file_path: String
+    attr_reader subject_name: String
+    attr_reader operator: Symbol
+    attr_reader offset: Integer
+    attr_reader length: Integer
+    attr_reader replacement: String
+    attr_reader line: Integer
+    attr_reader end_line: Integer
+    attr_reader whole_body: bool
+
+    def apply_to: (String source) -> String
+    def diff: (untyped source_index) -> String
+    def location: () -> String
+  end
+
+  class MutationResult < Data
+    attr_reader mutation: Mutation
+    attr_reader status: Symbol
+    attr_reader duration: Float
+    attr_reader killing_test: String?
+    attr_reader examples_run: Integer
+    attr_reader error_message: String?
+    attr_reader implied_by: Integer?
+
+    def killed?: () -> bool
+    def survived?: () -> bool
+    def uncovered?: () -> bool
+    def timeout?: () -> bool
+    def error?: () -> bool
+    def unresolved?: () -> bool
+  end
+
+  class RunReport
+    attr_reader results: Array[MutationResult]
+    attr_reader duration: Float
+    attr_reader phases: Hash[Symbol, Float]
+    attr_reader source_indices: Hash[String, untyped]
+    attr_reader baseline_failed: bool
+    attr_reader baseline_error: String?
+    attr_reader disabled_count: Integer
+    attr_reader cached_count: Integer
+    attr_reader fail_fast_triggered: bool
+
+    def total: () -> Integer
+    def killed: () -> Integer
+    def survived: () -> Integer
+    def uncovered: () -> Integer
+    def timeouts: () -> Integer
+    def errors: () -> Integer
+    def unresolved: () -> Integer
+    def survived_results: () -> Array[MutationResult]
+    def uncovered_results: () -> Array[MutationResult]
+    def timeout_results: () -> Array[MutationResult]
+    def error_results: () -> Array[MutationResult]
+    def unresolved_results: () -> Array[MutationResult]
+    def killed_results: () -> Array[MutationResult]
+    def denominator: () -> Integer
+    def score: () -> Float
+    def mutations_per_second: () -> Float
+    def passed?: (?min_score: Float) -> bool
+    def fail_fast_triggered?: () -> bool
+    def baseline_failed?: () -> bool
+  end
+
+  class Runner
+    def initialize: (config: Config, ?stderr: _OutputStream, ?integration: Integration::Base?) -> void
+    def extract_subjects: () -> Array[Subject]
+    def call: () -> RunReport
+  end
+
+  class CLI
+    def initialize: (Array[String] argv, ?stdout: _OutputStream, ?stderr: _OutputStream, ?stdin: _InputStream) -> void
+    def run: () -> Integer
+  end
+
+  class Cache
+    def initialize: (dir: String, config: Config, ?logger: untyped) -> void
+    def clear!: () -> Integer
+  end
+
+  module Integration
+    class Base
+      def load_specs: (Array[String] spec_files) -> Integer
+      def run_baseline_isolated: (target_files: Array[String]) -> bool
+      def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> Hash[Symbol, untyped]
+      def covered_mutation?: (Mutation mutation, spec_files: Array[String]) -> bool
+      def coverage_available?: () -> bool
+      def baseline_duration: () -> Float
+      def baseline_failures: () -> Array[Hash[Symbol, untyped]]
+      def example_durations: () -> Array[Float?]
+      def teardown_context_hooks!: () -> void
+    end
+  end
+
+  module Reporter
+    def self.register: (Symbol | String name, untyped klass) -> Symbol
+    def self.fetch: (Symbol | String name, config: Config) -> Base
+    def self.formats: () -> Array[Symbol]
+
+    class Base
+      attr_reader config: Config
+      def initialize: (config: Config) -> void
+      def render: (RunReport report) -> String
+    end
+  end
+end

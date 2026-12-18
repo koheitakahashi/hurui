@@ -1,0 +1,113 @@
+# frozen_string_literal: true
+
+module Hurui
+  module DbIsolation
+    module Adapters
+      # PostgreSQL per-worker database isolation via `CREATE DATABASE ... WITH TEMPLATE ...`.
+      #
+      # @api private
+      module Postgresql
+        module_function
+
+        def prepare(cfg, worker_count, token, maintenance_db: "postgres", logger: nil)
+          source_db = cfg[:database].to_s
+          return nil if source_db.empty?
+
+          slot_configs = { 0 => cfg }
+          cloned = []
+          DbIsolation.before_fork(logger: logger)
+
+          begin
+            conn = connect_maintenance_db(cfg, maintenance_db)
+            terminate_backends(conn, source_db, logger: logger)
+
+            (1...worker_count).each do |slot|
+              clone_db = DbIsolation.truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 63)
+              conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}"))
+              conn.execute(%(CREATE DATABASE "#{ident(clone_db)}" WITH TEMPLATE "#{ident(source_db)}"))
+              cloned << clone_db
+              slot_configs[slot] = cfg.merge(database: clone_db)
+            end
+          rescue StandardError => error
+            logger&.warn("PostgreSQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
+            partial = WorkerPlan.new(
+              adapter_kind: :postgresql, base_config: cfg, slot_configs: {},
+              cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
+            )
+            cleanup(partial, maintenance_db: maintenance_db, logger: logger)
+            return nil
+          ensure
+            DbIsolation.before_fork(logger: logger)
+            ::ActiveRecord::Base.establish_connection(cfg)
+          end
+
+          WorkerPlan.new(
+            adapter_kind: :postgresql,
+            base_config: cfg,
+            slot_configs: slot_configs,
+            cloned_databases: cloned,
+            sqlite_files: [],
+            uses_test_env_number: false
+          )
+        end
+
+        def cleanup(plan, maintenance_db: "postgres", logger: nil)
+          return if plan.cloned_databases.empty?
+
+          DbIsolation.before_fork(logger: logger)
+          connect_maintenance_db(plan.base_config, maintenance_db)
+
+          DbIsolation.run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
+            drop_database(conn, clone_db, logger: logger)
+          end
+        rescue StandardError => error
+          logger&.warn("Failed to drop PostgreSQL worker DBs: #{error.message}")
+        ensure
+          DbIsolation.before_fork(logger: logger)
+          begin
+            ::ActiveRecord::Base.establish_connection(plan.base_config)
+          rescue StandardError
+            nil
+          end
+        end
+
+        def connect_maintenance_db(cfg, maintenance_db)
+          candidates = [maintenance_db, "template1"].compact.reject(&:empty?).uniq
+          last_error = nil
+          candidates.each do |db|
+            ::ActiveRecord::Base.establish_connection(cfg.merge(database: db, schema_search_path: nil))
+            conn = ::ActiveRecord::Base.connection
+            conn.execute("SELECT 1")
+            return conn
+          rescue StandardError => error
+            last_error = error
+          end
+          raise last_error
+        end
+
+        def drop_database(conn, clone_db, logger: nil)
+          conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}" WITH (FORCE)))
+        rescue StandardError
+          terminate_backends(conn, clone_db, logger: logger)
+          conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}"))
+        end
+
+        def terminate_backends(conn, db_name, logger: nil)
+          quoted = conn.quote(db_name)
+          conn.execute(<<~SQL)
+            SELECT pg_terminate_backend(pid)
+            FROM pg_stat_activity
+            WHERE datname = #{quoted} AND pid <> pg_backend_pid()
+          SQL
+        rescue StandardError => error
+          logger&.debug("pg_terminate_backend skipped for #{db_name}: #{error.class}: #{error.message}")
+          nil
+        end
+
+        def ident(name)
+          name.to_s.gsub('"', '""')
+        end
+      end
+    end
+  end
+end

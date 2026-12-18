@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "fileutils"
 require "tmpdir"
 
 RSpec.describe Hurui::Config do
@@ -69,8 +70,8 @@ RSpec.describe Hurui::Config do
       end
     RUBY
     subjects = Hurui::SubjectExtractor.extract("app/services/billing/invoice.rb", source)
-    inst = subjects.find { |subject| subject.method_name == "total" }
-    sing = subjects.find { |subject| subject.method_name == "build" }
+    inst = subjects.find { |subj| subj.method_name == "total" }
+    sing = subjects.find { |subj| subj.method_name == "build" }
 
     expect(described_class.new(skip_config_file: true, target: "Billing::Invoice#total").subject_matches_target?(inst)).to be(true)
     expect(described_class.new(skip_config_file: true, target: "Billing::Invoice#total").subject_matches_target?(sing)).to be(false)
@@ -127,7 +128,86 @@ RSpec.describe Hurui::Config do
 
       expect do
         described_class.new(config_file: File.join(dir, "missing.yml"))
-      end.to raise_error(Hurui::Error, /Config file not found/)
+      end.to raise_error(Hurui::ConfigurationError, /Config file not found/)
+    end
+  end
+
+  it "validates unknown keys, skip_sites, operators, numeric bounds, and non-Hash YAML" do
+    expect { described_class.new(skip_config_file: true, unknown_option: 1) }
+      .to raise_error(Hurui::ConfigurationError, /Unknown configuration key/)
+    expect { described_class.new(skip_config_file: true, skip_sites: ["typo_site"]) }
+      .to raise_error(Hurui::ConfigurationError, /Invalid skip_sites/)
+    expect { described_class.new(skip_config_file: true, disable_operators: [:not_an_op]) }
+      .to raise_error(Hurui::ConfigurationError, /Unknown mutation operator/)
+    expect { described_class.new(skip_config_file: true, min_score: 85) }
+      .to raise_error(Hurui::ConfigurationError, /between 0.0 and 1.0/)
+    expect { described_class.new(skip_config_file: true, fail_fast: 0) }
+      .to raise_error(Hurui::ConfigurationError, /fail_fast/)
+    expect { described_class.new(skip_config_file: true, jobs: 0) }
+      .to raise_error(Hurui::ConfigurationError, /jobs/)
+    expect { described_class.new(skip_config_file: true, timeout: -1) }
+      .to raise_error(Hurui::ConfigurationError, /timeout/)
+    expect { described_class.new(skip_config_file: true, timeout_floor: 80, timeout_ceiling: 30) }
+      .to raise_error(Hurui::ConfigurationError, /timeout_floor/)
+
+    Dir.mktmpdir do |dir|
+      bad_yaml = File.join(dir, "bad.yml")
+      File.write(bad_yaml, "- item1\n- item2\n")
+      expect { described_class.new(config_file: bad_yaml) }
+        .to raise_error(Hurui::ConfigurationError, /expected a YAML mapping/)
+    end
+  end
+
+  it "supports additive exclude/skip_sites, fallback_full_suite alias, repeatable targets, root, and NO_COLOR" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      File.write(File.join(dir, "lib/a.rb"), "class A; end\n")
+      File.write(File.join(dir, "lib/b.rb"), "class B; end\n")
+      File.write(File.join(dir, ".hurui.yml"), <<~YAML)
+        exclude:
+          - lib/a.rb
+        skip_sites:
+          - logging
+        fallback_full_suite: true
+      YAML
+
+      cfg = described_class.new(
+        root: dir,
+        target_files: ["lib"],
+        exclude: ["lib/b.rb"],
+        skip_sites: ["requires"],
+        target: ["Foo#a", "Bar#b"]
+      )
+
+      expect(cfg.target_files).to eq([])
+      expect(cfg.exclude).to eq(["lib/a.rb", "lib/b.rb"])
+      expect(cfg.skip_sites).to eq(%w[logging requires])
+      expect(cfg.fallback_to_full_suite?).to be(true)
+      expect(cfg.targets).to eq(["Foo#a", "Bar#b"])
+      expect(cfg.color?(io: nil)).to be(false)
+      expect(described_class.new(skip_config_file: true, color: true).color?(io: nil)).to be(true)
+    end
+  end
+
+  it "ignores null YAML values, lets --no-include-killed override YAML verbose: true, and honors YAML root:" do
+    Dir.mktmpdir do |dir|
+      sub = File.join(dir, "project")
+      FileUtils.mkdir_p(File.join(sub, "lib"))
+      File.write(File.join(sub, "lib/sample.rb"), "class Sample; end\n")
+      yaml_path = File.join(dir, "hurui.yml")
+      File.write(yaml_path, <<~YAML)
+        root: #{sub}
+        format: null
+        profile: null
+        verbose: true
+      YAML
+
+      cfg = described_class.new(config_file: yaml_path, include_killed: false, target_files: ["lib"])
+      expect(cfg.format).to eq(:text)
+      expect(cfg.profile).to eq(:default)
+      expect(cfg.include_killed?).to be(false)
+      expect(cfg.verbose?).to be(false)
+      expect(cfg.target_files).to eq(["lib/sample.rb"])
     end
   end
 end

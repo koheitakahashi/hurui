@@ -93,7 +93,7 @@ RSpec.describe "Hurui Reporters" do
       expect(html).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
     end
 
-    it "renders baseline failure banner and includes unresolved mutations in Actionable count" do
+    it "renders a dedicated baseline failure banner and counts unresolved mutations in actionable total" do
       cfg = Hurui::Config.new(skip_config_file: true, format: :html)
       failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "boom <spec>")
       html_fail = described_class.new(config: cfg).render(failed)
@@ -108,7 +108,23 @@ RSpec.describe "Hurui Reporters" do
     end
   end
 
-  describe "RunReport pass/fail semantics" do
+  describe "Hurui.register_reporter and RunReport pass/fail semantics" do
+    it "allows registering and fetching custom reporters" do
+      custom_klass = Class.new(Hurui::Reporter::Base) do
+        def render(rep)
+          "custom:#{rep.killed}/#{rep.total}"
+        end
+      end
+
+      Hurui.register_reporter(:custom_test_fmt, custom_klass)
+      begin
+        cfg = Hurui::Config.new(skip_config_file: true, format: :custom_test_fmt)
+        expect(Hurui::Reporter.fetch(:custom_test_fmt, config: cfg).render(report)).to eq("custom:1/3")
+      ensure
+        Hurui::Reporter::Registry.unregister(:custom_test_fmt)
+      end
+    end
+
     it "fails when all mutations are unresolved, any error occurred, or fail_fast triggered" do
       unres = Hurui::MutationResult.new(mutation: mutations[0], status: :unresolved)
       rep_unres = Hurui::RunReport.new(results: [unres], duration: 0.1)

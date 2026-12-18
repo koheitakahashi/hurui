@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+module Hurui
+  # Resolves target Ruby source files, line ranges, `--since` Git diffs, and `--exclude` filters.
+  # Keeps filesystem and Git I/O cleanly separated from {Hurui::Config}.
+  #
+  # @api public
+  class TargetResolver
+    LINE_RANGE_RE = /\A(.+\.rb):(\d+)(?:-(\d*))?\z/
+
+    Result = Data.define(:target_files, :line_ranges)
+
+    def self.resolve(entries:, line_ranges: {}, since: nil, exclude: [], git_exclude: nil, root: nil)
+      new(root: root).resolve(
+        entries: entries,
+        line_ranges: line_ranges,
+        since: since,
+        exclude: exclude,
+        git_exclude: git_exclude
+      )
+    end
+
+    def initialize(root: nil)
+      @root = root
+    end
+
+    def resolve(entries:, line_ranges: {}, since: nil, exclude: [], git_exclude: nil)
+      files, parsed_ranges = parse_entries(entries)
+      merged_ranges = merge_line_ranges(line_ranges || {}, parsed_ranges)
+
+      if since
+        only = files.empty? ? nil : files
+        diff = GitDiff.changed_lines(since, only_files: only, root: @root, excluded_prefixes: git_exclude)
+        files = diff.keys.sort
+        merged_ranges = merge_line_ranges(merged_ranges, diff)
+      end
+
+      unless exclude.empty?
+        files = files.reject { |path| excluded_path?(path, exclude) }
+        merged_ranges = merged_ranges.reject { |path, _| excluded_path?(path, exclude) }
+      end
+
+      Result.new(target_files: files, line_ranges: merged_ranges)
+    end
+
+    def excluded_path?(path, exclude_patterns)
+      return false if exclude_patterns.empty?
+
+      normalized = normalize_path(path.to_s)
+      exclude_patterns.any? do |pattern|
+        File.fnmatch?(pattern, normalized, File::FNM_PATHNAME | File::FNM_EXTGLOB) ||
+          normalized.start_with?("#{pattern.chomp("/")}/")
+      end
+    end
+
+    private
+
+    def parse_entries(entries)
+      files = []
+      ranges = {}
+
+      Array(entries).each do |entry|
+        str = entry.to_s
+        if (match = str.match(LINE_RANGE_RE))
+          path = normalize_path(match[1])
+          range = build_line_range(match[2].to_i, match[3])
+          files << path
+          (ranges[path] ||= []) << range
+        else
+          append_path_or_dir(files, normalize_path(str))
+        end
+      end
+
+      [files.uniq, ranges]
+    end
+
+    def build_line_range(start_line, end_str)
+      end_line = if end_str.nil?
+                   start_line
+                 elsif end_str.empty?
+                   Float::INFINITY
+                 else
+                   end_str.to_i
+                 end
+      start_line..end_line
+    end
+
+    def append_path_or_dir(files, path)
+      full_path = resolve_in_root(path)
+      if File.directory?(full_path)
+        Dir.glob(File.join(full_path, "**", "*.rb")).each do |found|
+          files << relative_to_root(found)
+        end
+      else
+        files << path
+      end
+    end
+
+    def resolve_in_root(path)
+      return path if @root.nil? || File.absolute_path?(path)
+
+      File.join(@root, path)
+    end
+
+    def relative_to_root(path)
+      return normalize_path(path) if @root.nil?
+
+      prefix = "#{@root.chomp("/")}/"
+      normalize_path(path.delete_prefix(prefix))
+    end
+
+    def merge_line_ranges(base, extra)
+      merged = base.transform_keys { |key| normalize_path(key.to_s) }
+      extra.each do |key, val|
+        merged[key] = (merged[key] || []) + val
+      end
+      merged
+    end
+
+    def normalize_path(path)
+      path.delete_prefix("./")
+    end
+  end
+end

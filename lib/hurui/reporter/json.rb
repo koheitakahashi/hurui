@@ -5,11 +5,9 @@ require "json"
 module Hurui
   module Reporter
     # Structured JSON reporter for CI pipelines, PR comments, and AI reviewers.
-    class Json
-      def initialize(config:)
-        @config = config
-      end
-
+    #
+    # @api public
+    class Json < Base
       def render(report)
         payload = {
           version: Hurui::VERSION,
@@ -17,28 +15,8 @@ module Hurui
           baseline_error: report.baseline_error,
           fail_fast_triggered: report.fail_fast_triggered?,
           passed: report.passed?(min_score: @config.min_score),
-          summary: {
-            total: report.total,
-            killed: report.killed,
-            survived: report.survived,
-            uncovered: report.uncovered,
-            timeouts: report.timeouts,
-            errors: report.errors,
-            unresolved: report.unresolved,
-            disabled: report.disabled_count,
-            cached: report.cached_count,
-            score: report.score.round(4),
-            min_score: @config.min_score,
-            duration: report.duration.round(4),
-            mutations_per_second: report.mutations_per_second.round(1)
-          },
-          timings: {
-            phases: {
-              planning: report.phases[:planning].to_f.round(4),
-              baseline: report.phases[:baseline].to_f.round(4),
-              execution: report.phases[:execution].to_f.round(4)
-            }
-          },
+          summary: build_summary(report),
+          timings: build_timings(report),
           survived: serialize_list(report.survived_results, report, include_suggestion: true),
           uncovered: serialize_list(report.uncovered_results, report, include_suggestion: true),
           timeouts: serialize_list(report.timeout_results, report),
@@ -46,17 +24,43 @@ module Hurui
           unresolved: serialize_list(report.unresolved_results, report)
         }
 
-        payload[:killed] = serialize_list(report.results.select(&:killed?), report) if @config.verbose?
-
+        payload[:killed] = serialize_list(report.killed_results, report) if @config.include_killed?
         "#{JSON.pretty_generate(payload)}\n"
       end
 
       private
 
+      def build_summary(report)
+        {
+          total: report.total,
+          killed: report.killed,
+          survived: report.survived,
+          uncovered: report.uncovered,
+          timeouts: report.timeouts,
+          errors: report.errors,
+          unresolved: report.unresolved,
+          disabled: report.disabled_count,
+          cached: report.cached_count,
+          score: report.score.round(4),
+          min_score: @config.min_score,
+          duration: report.duration.round(4),
+          mutations_per_second: report.mutations_per_second.round(1)
+        }
+      end
+
+      def build_timings(report)
+        {
+          phases: {
+            planning: report.phases[:planning].to_f.round(4),
+            baseline: report.phases[:baseline].to_f.round(4),
+            execution: report.phases[:execution].to_f.round(4)
+          }
+        }
+      end
+
       def serialize_list(results, report, include_suggestion: false)
         results.map do |res|
           mutation = res.mutation
-          idx = report.source_indices[mutation.file_path]
           item = {
             id: mutation.id,
             subject: mutation.subject_name,
@@ -66,13 +70,15 @@ module Hurui
             end_line: mutation.end_line,
             status: res.status.to_s,
             duration: res.duration.round(4),
-            diff: idx ? mutation.diff(idx) : nil
+            diff: diff_for(mutation, report)
           }
           item[:killing_test] = res.killing_test if res.killing_test
           item[:examples_run] = res.examples_run if res.examples_run.positive?
           item[:implied_by] = res.implied_by if res.implied_by
           item[:error] = res.error_message if res.error_message
-          item[:suggestion] = Suggestion.for(mutation) if include_suggestion && @config.suggest_tests?
+          if include_suggestion && (suggestion = suggestion_for(res))
+            item[:suggestion] = suggestion
+          end
           item
         end
       end

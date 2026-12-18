@@ -5,59 +5,56 @@ module Hurui
     # GitHub Actions workflow command reporter (`--format github`).
     # Emits inline PR annotations (`::warning` / `::error`) on surviving, uncovered,
     # timed-out, and errored mutations, plus a summary annotation.
-    class Github
-      def initialize(config:)
-        @config = config
-      end
-
+    #
+    # @api public
+    class Github < Base
       def render(report)
         lines = []
 
         if report.baseline_failed
-          msg = escape_data(report.baseline_error.to_s)
-          lines << "::error title=Hurui Baseline Failed::#{msg}"
+          lines << "::error title=Hurui Baseline Failed::#{escape_data(report.baseline_error.to_s)}"
           return "#{lines.join("\n")}\n"
         end
 
-        notable = report.survived_results + report.uncovered_results + report.timeout_results + report.error_results
-        notable.each do |res|
-          lines << format_annotation(res, report)
-        end
-
-        pct = format("%.2f%%", report.score * 100.0)
-        summary = "Score: #{pct} | Total: #{report.total} | Killed: #{report.killed} | " \
-                  "Survived: #{report.survived} | Uncovered: #{report.uncovered} | " \
-                  "Timeout: #{report.timeouts} | Error: #{report.errors}"
-
-        if report.passed?(min_score: @config.min_score)
-          lines << "::notice title=Hurui Mutation Report::#{escape_data(summary)}"
-        elsif report.fail_fast_triggered?
-          lines << "::error title=Hurui Fail-Fast Triggered::#{escape_data("#{summary} (fail_fast: #{@config.fail_fast})")}"
-        elsif report.errors.positive?
-          lines << "::error title=Hurui Execution Errors::#{escape_data(summary)}"
-        elsif report.total.positive? && report.denominator.zero? && report.unresolved.positive?
-          lines << "::error title=Hurui Unresolved Specs::#{escape_data(summary)}"
-        else
-          min_pct = format("%.2f%%", @config.min_score * 100.0)
-          lines << "::error title=Hurui Minimum Score Not Met::#{escape_data("#{summary} (min_score: #{min_pct})")}"
-        end
-
+        notable_results(report).each { |res| lines << format_annotation(res, report) }
+        lines << format_summary_annotation(report)
         "#{lines.join("\n")}\n"
       end
 
       private
 
+      def format_summary_annotation(report)
+        summary = "Score: #{formatted_score(report)} | Total: #{report.total} | Killed: #{report.killed} | " \
+                  "Survived: #{report.survived} | Uncovered: #{report.uncovered} | " \
+                  "Timeout: #{report.timeouts} | Error: #{report.errors}"
+
+        if report.passed?(min_score: @config.min_score)
+          "::notice title=Hurui Mutation Report::#{escape_data(summary)}"
+        elsif report.fail_fast_triggered?
+          "::error title=Hurui Fail-Fast Triggered::#{escape_data("#{summary} (fail_fast: #{@config.fail_fast})")}"
+        elsif report.errors.positive?
+          "::error title=Hurui Execution Errors::#{escape_data(summary)}"
+        elsif report.total.positive? && report.denominator.zero? && report.unresolved.positive?
+          "::error title=Hurui Unresolved Specs::#{escape_data(summary)}"
+        else
+          min_pct = format("%.2f%%", @config.min_score * 100.0)
+          "::error title=Hurui Minimum Score Not Met::#{escape_data("#{summary} (min_score: #{min_pct})")}"
+        end
+      end
+
       def format_annotation(res, report)
         mutation = res.mutation
-        idx = report.source_indices[mutation.file_path]
         level = res.error? || res.timeout? ? "error" : "warning"
-        tag = res.status.to_s.upcase
-        title = "[#{tag}] #{mutation.subject_name} (#{mutation.operator})"
+        title = "[#{res.status.to_s.upcase}] #{mutation.subject_name} (#{mutation.operator})"
 
         parts = []
-        parts << mutation.diff(idx) if idx
+        if (diff = diff_for(mutation, report))
+          parts << diff
+        end
         parts << "Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
-        parts << "Suggestion:\n#{Suggestion.for(mutation)}" if @config.suggest_tests? && (res.survived? || res.uncovered?)
+        if (suggestion = suggestion_for(res))
+          parts << "Suggestion:\n#{suggestion}"
+        end
         body = parts.empty? ? title : parts.join("\n")
 
         props = [
