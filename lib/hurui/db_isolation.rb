@@ -126,6 +126,22 @@ module Hurui
 
       slot_cfg = plan&.slot_configs&.[](worker_index)
       ::ActiveRecord::Base.establish_connection(slot_cfg) if slot_cfg
+
+      if plan&.adapter_kind == :sqlite
+        apply_sqlite_worker_pragmas(isolated_clone: worker_index > 0 && !plan.uses_test_env_number)
+      end
+    rescue StandardError
+      nil
+    end
+
+    # Applies safe performance PRAGMAs to worker SQLite connections.
+    # Session-local PRAGMAs (`synchronous`, `temp_store`) never persist to disk;
+    # `journal_mode = MEMORY` is applied only to ephemeral cloned worker databases.
+    def apply_sqlite_worker_pragmas(isolated_clone: false)
+      conn = ::ActiveRecord::Base.connection
+      conn.execute("PRAGMA synchronous = OFF")
+      conn.execute("PRAGMA temp_store = MEMORY")
+      conn.execute("PRAGMA journal_mode = MEMORY") if isolated_clone
     rescue StandardError
       nil
     end
@@ -274,10 +290,10 @@ module Hurui
 
       (1...worker_count).each do |slot|
         worker_db = File.join(tmp_dir, "hurui_#{token}_w#{slot}.sqlite3")
-        FileUtils.cp(db_path, worker_db)
+        fast_copy_file(db_path, worker_db)
         if copy_wal
-          FileUtils.cp(wal_src, "#{worker_db}-wal")
-          FileUtils.cp(shm_src, "#{worker_db}-shm") if File.exist?(shm_src)
+          fast_copy_file(wal_src, "#{worker_db}-wal")
+          fast_copy_file(shm_src, "#{worker_db}-shm") if File.exist?(shm_src)
         end
         sqlite_files << worker_db
         slot_configs[slot] = cfg.merge(database: worker_db)
@@ -291,6 +307,23 @@ module Hurui
         sqlite_files: sqlite_files,
         uses_test_env_number: false
       )
+    end
+
+    # Uses APFS copy-on-write (`cp -c`) on macOS for large SQLite databases (>= 1 MiB)
+    # so multi-megabyte DB clones are O(1) metadata copies, while keeping small DB copies
+    # purely in-process via `FileUtils.cp` (zero subprocess overhead).
+    COW_COPY_THRESHOLD_BYTES = 1_048_576
+
+    def fast_copy_file(src, dst)
+      if RUBY_PLATFORM.include?("darwin") &&
+         File.size(src) >= COW_COPY_THRESHOLD_BYTES &&
+         system("/bin/cp", "-c", src, dst, err: File::NULL, out: File::NULL)
+        return
+      end
+
+      FileUtils.cp(src, dst)
+    rescue StandardError
+      FileUtils.cp(src, dst)
     end
 
     # ── PostgreSQL ────────────────────────────────────────────────────────────
@@ -350,9 +383,8 @@ module Hurui
       before_fork
       admin_cfg = plan.base_config.merge(database: "postgres", schema_search_path: nil)
       ::ActiveRecord::Base.establish_connection(admin_cfg)
-      conn = ::ActiveRecord::Base.connection
 
-      plan.cloned_databases.each do |clone_db|
+      run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
         conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}" WITH (FORCE)))
       rescue StandardError
         # Fallback for PostgreSQL < 13 without WITH (FORCE)
@@ -440,21 +472,24 @@ module Hurui
           view_defs[vw] = cleaned
         end
 
-        (1...worker_count).each do |slot|
+        mutex = Mutex.new
+        slots = (1...worker_count).to_a
+
+        run_with_pool_parallelism(slots) do |slot_conn, slot|
           clone_db = truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 64)
           clone_q = mysql_ident(clone_db)
 
-          conn.execute("DROP DATABASE IF EXISTS #{clone_q}")
-          conn.execute("CREATE DATABASE #{clone_q} #{charset_clause}")
-          cloned << clone_db
+          slot_conn.execute("DROP DATABASE IF EXISTS #{clone_q}")
+          slot_conn.execute("CREATE DATABASE #{clone_q} #{charset_clause}")
+          mutex.synchronize { cloned << clone_db }
 
           begin
-            conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+            slot_conn.execute("SET FOREIGN_KEY_CHECKS = 0")
             # USE clone_db so unqualified REFERENCES in CREATE TABLE bind to clone_db.
-            conn.execute("USE #{clone_q}")
+            slot_conn.execute("USE #{clone_q}")
 
             base_tables.each do |tbl|
-              conn.execute(table_defs[tbl])
+              slot_conn.execute(table_defs[tbl])
               next unless non_empty_tables[tbl]
 
               cols = table_cols[tbl]
@@ -462,19 +497,19 @@ module Hurui
 
               col_list = cols.map { |c| mysql_ident(c) }.join(", ")
               tbl_q = mysql_ident(tbl)
-              conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
+              slot_conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
             end
 
             views.each do |vw|
               rewritten = view_defs[vw].gsub("#{src_q}.", "#{clone_q}.")
-              conn.execute(rewritten)
+              slot_conn.execute(rewritten)
             end
           ensure
-            conn.execute("SET FOREIGN_KEY_CHECKS = 1") rescue nil
-            conn.execute("USE #{src_q}") rescue nil
+            slot_conn.execute("SET FOREIGN_KEY_CHECKS = 1") rescue nil
+            slot_conn.execute("USE #{src_q}") rescue nil
           end
 
-          slot_configs[slot] = cfg.merge(database: clone_db)
+          mutex.synchronize { slot_configs[slot] = cfg.merge(database: clone_db) }
         end
       rescue StandardError => e
         stderr&.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{e.message}); falling back to shared DB."
@@ -499,12 +534,50 @@ module Hurui
     def cleanup_mysql_clones(plan, stderr: $stderr)
       return if plan.cloned_databases.empty?
 
-      conn = ::ActiveRecord::Base.connection
-      plan.cloned_databases.each do |clone_db|
+      run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
         conn.execute("DROP DATABASE IF EXISTS #{mysql_ident(clone_db)}")
       end
     rescue StandardError => e
       stderr&.puts "[hurui] Warning: failed to drop MySQL worker DBs: #{e.message}"
+    end
+
+    # Executes `block.call(conn, item)` across bounded ActiveRecord connection pool threads
+    # when multiple items and connections are available; falls back cleanly to sequential execution.
+    def run_with_pool_parallelism(items, max_threads: 4, &block)
+      return if items.empty?
+
+      pool = ::ActiveRecord::Base.respond_to?(:connection_pool) ? ::ActiveRecord::Base.connection_pool : nil
+      pool_size = pool.respond_to?(:size) ? pool.size.to_i : 1
+      # Reserve 1 slot for the caller thread (which may already hold a checked-out connection).
+      concurrency = [items.length, pool_size - 1, max_threads].min
+
+      if concurrency <= 1 || !pool.respond_to?(:with_connection)
+        conn = ::ActiveRecord::Base.connection
+        items.each { |item| block.call(conn, item) }
+        return
+      end
+
+      work_queue = Queue.new
+      items.each { |item| work_queue << item }
+
+      first_error = nil
+      err_mutex = Mutex.new
+      threads = concurrency.times.map do
+        Thread.new do
+          pool.with_connection do |conn|
+            loop do
+              item = work_queue.pop(true) rescue break
+              break if err_mutex.synchronize { !first_error.nil? }
+
+              block.call(conn, item)
+            end
+          end
+        rescue StandardError => e
+          err_mutex.synchronize { first_error ||= e }
+        end
+      end
+      threads.each(&:join)
+      raise first_error if first_error
     end
 
     def mysql_ident(name)

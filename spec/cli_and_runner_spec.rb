@@ -383,4 +383,44 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data.dig("summary", "killed")).to eq(data.dig("summary", "total"))
     end
   end
+
+  it "short-circuits cleanly when all mutations are uncovered without spawning workers" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      FileUtils.mkdir_p(File.join(dir, "spec"))
+      File.write(File.join(dir, "spec/spec_helper.rb"), "$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))\n")
+
+      File.write(File.join(dir, "lib/unused.rb"), <<~RUBY)
+        class Unused
+          def dead_code(x)
+            x + 1
+          end
+        end
+      RUBY
+
+      File.write(File.join(dir, "spec/unused_spec.rb"), <<~RUBY)
+        require "spec_helper"
+        require "unused"
+        RSpec.describe Unused do
+          it "passes without calling dead_code" do
+            expect(described_class).to be_a(Class)
+          end
+        end
+      RUBY
+
+      out, err, status = run_hurui("run", "lib/unused.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+      data = JSON.parse(out)
+      expect(data.dig("summary", "total")).to be >= 2
+      expect(data.dig("summary", "uncovered")).to eq(data.dig("summary", "total"))
+      expect(data.dig("summary", "errors")).to eq(0)
+
+      # Second incremental run hits 100% cache even when all mutations were pre-filtered as uncovered
+      out2, err2, status2 = run_hurui("run", "lib/unused.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
+      expect(status2.exitstatus).to eq(0), "stderr: #{err2}\nstdout: #{out2}"
+      data2 = JSON.parse(out2)
+      expect(data2.dig("summary", "cached")).to eq(data2.dig("summary", "total"))
+      expect(data2.dig("summary", "uncovered")).to eq(data2.dig("summary", "total"))
+    end
+  end
 end

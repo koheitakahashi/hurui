@@ -19,6 +19,17 @@ module Hurui
     ExampleEntry = Struct.new(:index, :id, :example, :group, :spec_file, :has_context_hooks, keyword_init: true)
 
     class NullReporter
+      def example_started(_example) = nil
+      def example_passed(_example) = nil
+      def example_failed(_example) = nil
+      def example_pending(_example) = nil
+      def example_finished(_example) = nil
+      def example_group_started(_group) = nil
+      def example_group_finished(_group) = nil
+      def message(_msg) = nil
+      def deprecation(*_args, **_kwargs) = nil
+      def publish(_event, **_args) = nil
+
       def method_missing(_name, *_args, **_kwargs, &)
         nil
       end
@@ -49,7 +60,26 @@ module Hurui
       @coverage_available = false
       @started_coverage = false
       @kill_history = Hash.new { |h, k| h[k] = [] }
+      @line_kill_history = Hash.new { |h, k| h[k] = [] }
+      @canonical_path_cache = {}
+      @coverage_key_map = {}
+      @spec_indices_cache = {}
       @active_context_stack = []
+    end
+
+    def coverage_available?
+      @coverage_available
+    end
+
+    # Returns true if `mutation` is covered by at least one example in `spec_files`
+    # (or if coverage is unavailable / no examples are resolved so the caller handles it).
+    def covered_mutation?(mutation, spec_files:)
+      return true unless @coverage_available
+
+      all_indices, allowed_set, = resolved_spec_indices(spec_files)
+      return true if all_indices.empty?
+
+      !covering_examples_for(mutation, allowed_set).empty?
     end
 
     def load_specs(spec_files)
@@ -183,8 +213,9 @@ module Hurui
       @baseline_failures = []
 
       begin
+        before_cov = snapshot_coverage(abs_targets)
         @entries.each do |entry|
-          before_cov = snapshot_coverage(abs_targets)
+          before_cov ||= snapshot_coverage(abs_targets)
           et0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           passed, exc = run_example_with_hooks(entry)
           dt = Process.clock_gettime(Process::CLOCK_MONOTONIC) - et0
@@ -193,8 +224,10 @@ module Hurui
           if passed
             after_cov = snapshot_coverage(abs_targets)
             record_coverage_diff(entry.index, abs_targets, before_cov, after_cov)
+            before_cov = after_cov
           else
             @baseline_failures << { id: entry.id, error: exc&.message || "failed" }
+            before_cov = nil
           end
         end
       ensure
@@ -217,8 +250,7 @@ module Hurui
     #     error_message: String | nil }
     def run_mutation(mutation, spec_files:, schemata_active: true, probe_on_kill: true)
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      abs_specs = Array(spec_files).map { |f| canonical_path(f) }
-      all_indices = abs_specs.flat_map { |sf| @entries_by_spec[sf] || [] }.uniq
+      all_indices, allowed_set, any_context_hooks = resolved_spec_indices(spec_files)
 
       if all_indices.empty?
         return {
@@ -230,7 +262,7 @@ module Hurui
         }
       end
 
-      covering = covering_examples_for(mutation, all_indices)
+      covering = covering_examples_for(mutation, allowed_set)
 
       if covering.empty? && @coverage_available && @config.skip_uncovered?
         return {
@@ -243,7 +275,7 @@ module Hurui
       end
 
       primary = covering.empty? ? all_indices : covering
-      ordered = order_candidates(primary, mutation.subject_name)
+      ordered = order_candidates(primary, mutation.subject_name, mutation.line)
       examples_run = 0
 
       ordered.each do |idx|
@@ -273,7 +305,7 @@ module Hurui
           }
         end
 
-        record_killer(mutation.subject_name, idx)
+        record_killer(mutation.subject_name, mutation.line, idx)
         if @config.stop_on_kill?
           return {
             status: :killed,
@@ -286,7 +318,7 @@ module Hurui
       end
 
       # Confirmation pass on remaining non-covering examples when single-line proof does not apply.
-      if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering)
+      if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
         remaining = all_indices - covering
         remaining.sort_by! { |i| @example_durations[i] || 0.0 }
         remaining.each do |idx|
@@ -315,7 +347,7 @@ module Hurui
             }
           end
 
-          record_killer(mutation.subject_name, idx)
+          record_killer(mutation.subject_name, mutation.line, idx)
           return {
             status: :killed,
             killing_test: entry.id,
@@ -363,6 +395,7 @@ module Hurui
       @entries.clear
       @entries_by_spec.clear
       @entries_by_id.clear
+      @spec_indices_cache.clear
 
       idx = 0
       walk_groups = lambda do |group|
@@ -470,14 +503,22 @@ module Hurui
       $__hurui_m = prev
     end
 
-    def covering_examples_for(mutation, allowed_indices)
+    def resolved_spec_indices(spec_files)
+      @spec_indices_cache[spec_files] ||= begin
+        all_indices = Array(spec_files).flat_map { |f| @entries_by_spec[canonical_path(f)] || [] }.uniq
+        allowed_set = all_indices.to_h { |i| [i, true] }
+        any_context_hooks = all_indices.any? { |i| @entries[i].has_context_hooks }
+        [all_indices, allowed_set, any_context_hooks]
+      end
+    end
+
+    def covering_examples_for(mutation, allowed_set)
       return [] unless @coverage_available
 
       abs_file = canonical_path(mutation.file_path)
       file_map = @line_coverage[abs_file]
       return [] if file_map.empty?
 
-      allowed_set = allowed_indices.to_h { |i| [i, true] }
       found = {}
       (mutation.line..mutation.end_line).each do |ln|
         idxs = file_map[ln]
@@ -520,14 +561,30 @@ module Hurui
       found.keys
     end
 
-    def order_candidates(indices, subject_name)
-      recent_killers = @kill_history[subject_name]
-      if recent_killers.empty?
+    def order_candidates(indices, subject_name, line)
+      return indices if indices.length <= 1
+
+      line_killers = @line_kill_history[[subject_name, line]]
+      subj_killers = @kill_history[subject_name]
+
+      if line_killers.empty? && subj_killers.empty?
         return indices.sort_by { |i| @example_durations[i] || 0.0 }
       end
 
       killer_rank = {}
-      recent_killers.each_with_index { |idx, pos| killer_rank[idx] = pos }
+      rank_val = 0
+      line_killers.each do |idx|
+        next if killer_rank.key?(idx)
+
+        killer_rank[idx] = rank_val
+        rank_val += 1
+      end
+      subj_killers.each do |idx|
+        next if killer_rank.key?(idx)
+
+        killer_rank[idx] = rank_val
+        rank_val += 1
+      end
 
       indices.sort_by do |i|
         rank = killer_rank[i]
@@ -535,8 +592,12 @@ module Hurui
       end
     end
 
-    def record_killer(subject_name, example_idx)
-      list = @kill_history[subject_name]
+    def record_killer(subject_name, line, example_idx)
+      push_killer(@line_kill_history[[subject_name, line]], example_idx)
+      push_killer(@kill_history[subject_name], example_idx)
+    end
+
+    def push_killer(list, example_idx)
       list.delete(example_idx)
       list.unshift(example_idx)
       list.pop if list.length > 5
@@ -544,14 +605,14 @@ module Hurui
 
     # Single-line mutations with clean line coverage and no context-hooked spec groups
     # cannot be killed by examples that never execute that line.
-    def needs_survivor_confirmation?(mutation, all_indices, covering)
+    def needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
       return false if covering.length >= all_indices.length
       return true unless @coverage_available
       return true if mutation.line != mutation.end_line
       return true if mutation.whole_body
 
       # If any non-covering example uses before(:context), be conservative and confirm.
-      all_indices.any? { |i| @entries[i].has_context_hooks }
+      any_context_hooks
     end
 
     def start_coverage!
@@ -579,12 +640,10 @@ module Hurui
       return nil unless @coverage_available
 
       raw = Coverage.peek_result
-      raw_by_canonical = {}
-      raw.each { |k, v| raw_by_canonical[canonical_path(k)] = v }
-
       snap = {}
       abs_targets.each do |path|
-        entry = raw[path] || raw_by_canonical[path]
+        key = resolve_coverage_key(raw, path)
+        entry = key ? raw[key] : nil
         lines = entry.is_a?(Hash) ? entry[:lines] : entry
         snap[path] = lines&.dup
       end
@@ -593,10 +652,35 @@ module Hurui
       nil
     end
 
+    def resolve_coverage_key(raw, abs_path)
+      cached = @coverage_key_map[abs_path]
+      return cached if cached && raw.key?(cached)
+
+      if raw.key?(abs_path)
+        @coverage_key_map[abs_path] = abs_path
+        return abs_path
+      end
+
+      # Fallback for symlinked paths (e.g. /var -> /private/var on macOS):
+      # filter by suffix first so we never allocate or call File.realpath on thousands of unrelated files.
+      target_base = File.basename(abs_path)
+      target_suffix = "/#{target_base}"
+      raw.each_key do |k|
+        next unless k.end_with?(target_suffix) || k == target_base
+        next unless canonical_path(k) == abs_path
+
+        @coverage_key_map[abs_path] = k
+        return k
+      end
+      nil
+    end
+
     def canonical_path(path)
-      File.realpath(path)
-    rescue StandardError
-      File.expand_path(path)
+      @canonical_path_cache[path] ||= begin
+        File.realpath(path)
+      rescue StandardError
+        File.expand_path(path)
+      end
     end
 
     def record_coverage_diff(example_idx, abs_targets, before_snap, after_snap)

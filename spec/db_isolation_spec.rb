@@ -81,4 +81,59 @@ RSpec.describe Hurui::DbIsolation do
       end
     end
   end
+
+  it "applies session-only SQLite PRAGMAs on primary and memory journal_mode only on cloned workers" do
+    executed = []
+    fake_conn = Object.new
+    fake_conn.define_singleton_method(:execute) { |sql| executed << sql }
+    fake_ar = Module.new
+    fake_base = Module.new
+    fake_base.define_singleton_method(:connection) { fake_conn }
+    fake_ar.const_set(:Base, fake_base)
+    stub_const("ActiveRecord", fake_ar)
+
+    described_class.apply_sqlite_worker_pragmas(isolated_clone: false)
+    expect(executed).to eq(["PRAGMA synchronous = OFF", "PRAGMA temp_store = MEMORY"])
+
+    executed.clear
+    described_class.apply_sqlite_worker_pragmas(isolated_clone: true)
+    expect(executed).to eq([
+                             "PRAGMA synchronous = OFF",
+                             "PRAGMA temp_store = MEMORY",
+                             "PRAGMA journal_mode = MEMORY"
+                           ])
+  end
+
+  it "runs pool parallelism across multiple connections when pool size permits and falls back sequentially otherwise" do
+    fake_ar = Module.new
+    fake_base = Module.new
+    fake_ar.const_set(:Base, fake_base)
+    stub_const("ActiveRecord", fake_ar)
+
+    # Multi-connection pool path
+    seen_parallel = []
+    mutex = Mutex.new
+    fake_pool = Object.new
+    fake_pool.define_singleton_method(:size) { 4 }
+    fake_pool.define_singleton_method(:with_connection) { |&blk| blk.call(:pooled_conn) }
+    fake_base.define_singleton_method(:connection_pool) { fake_pool }
+
+    described_class.run_with_pool_parallelism([1, 2, 3]) do |conn, item|
+      mutex.synchronize { seen_parallel << [conn, item] }
+    end
+    expect(seen_parallel.map(&:first).uniq).to eq([:pooled_conn])
+    expect(seen_parallel.map(&:last).sort).to eq([1, 2, 3])
+
+    # Sequential fallback when pool size is 1
+    seen_seq = []
+    small_pool = Object.new
+    small_pool.define_singleton_method(:size) { 1 }
+    fake_base.define_singleton_method(:connection_pool) { small_pool }
+    fake_base.define_singleton_method(:connection) { :single_conn }
+
+    described_class.run_with_pool_parallelism([10, 20]) do |conn, item|
+      seen_seq << [conn, item]
+    end
+    expect(seen_seq).to eq([[:single_conn, 10], [:single_conn, 20]])
+  end
 end

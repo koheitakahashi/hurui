@@ -78,4 +78,16 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     muts = Hurui::Mutator.generate(tier, source, source_index: index, probe_first: true)
     expect(muts.first.operator).to eq(:method_body_raise)
   end
+
+  it "produces syntactically valid Ruby for every mutation across default and light profiles" do
+    subjects.each do |subj|
+      [false, true].each do |light|
+        muts = Hurui::Mutator.generate(subj, source, source_index: index, light: light, probe_first: true)
+        muts.each do |m|
+          mutated_src = m.apply_to(source)
+          expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{m.operator} at line #{m.line}: #{m.replacement.inspect}"
+        end
+      end
+    end
+  end
 end

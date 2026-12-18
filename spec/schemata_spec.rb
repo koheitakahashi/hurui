@@ -332,4 +332,63 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 0
     Object.send(:remove_const, :HuruiStructHolder) if defined?(HuruiStructHolder)
   end
+
+  it "emits a nil-safe method-entry range guard for multi-statement Schemata methods and isolates invalid syntax mutations" do
+    source = <<~RUBY
+      class HuruiGuardSample
+        def multi(x)
+          a = x + 1
+          b = a * 2
+          b - 3
+        end
+      end
+    RUBY
+
+    Object.class_eval(source)
+    index = Hurui::SourceIndex.new(source)
+    subj = Hurui::SubjectExtractor.extract("guard.rb", source, source_index: index).first
+    counter = [10]
+    muts = Hurui::Mutator.generate(subj, source, source_index: index, id_counter: counter)
+
+    # Inject a synthetic unparseable mutation to verify per-mutation fallback isolation
+    bad_mut = Hurui::Mutation.new(
+      id: 9999,
+      file_path: "guard.rb",
+      subject_name: subj.name,
+      operator: :synthetic_bad,
+      offset: subj.body_start_offset,
+      length: 1,
+      replacement: "(((",
+      line: 3,
+      end_line: 3,
+      whole_body: false
+    )
+
+    plan = described_class.build(source: source, subjects: [subj], mutations: muts + [bad_mut])
+    expect(plan.compiled_methods.length).to eq(1)
+    compiled_src = plan.compiled_methods.first.source
+    expect(compiled_src).to include("unless $__hurui_m && $__hurui_m >=")
+    expect(plan.schemata?(bad_mut.id)).to be(false)
+    expect(plan.fallback_for(bad_mut.id)).not_to be_nil
+
+    installed = described_class.install!(plan)
+    obj = HuruiGuardSample.new
+
+    # Works when $__hurui_m is 0, nil, or out-of-range (another method's ID)
+    $__hurui_m = 0
+    expect(obj.multi(4)).to eq(7)
+    $__hurui_m = nil
+    expect(obj.multi(4)).to eq(7)
+    $__hurui_m = 500
+    expect(obj.multi(4)).to eq(7)
+
+    # Activates mutations within range (`b - 3` -> `b + 3`, so 10 + 3 == 13)
+    sub_mut = muts.find { |m| m.operator == :arithmetic_operator && m.line == 5 }
+    expect(installed[sub_mut.id]).to be(true)
+    $__hurui_m = sub_mut.id
+    expect(obj.multi(4)).to eq(13)
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiGuardSample) if defined?(HuruiGuardSample)
+  end
 end
