@@ -31,8 +31,9 @@ module Hurui
     attr_reader :entries, :loaded_spec_files, :example_durations, :baseline_duration,
                 :baseline_failures, :line_coverage
 
-    def initialize(config)
+    def initialize(config, subject_line_ranges: {})
       @config = config
+      @subject_line_ranges = subject_line_ranges
       @null_reporter = NullReporter.new
       @entries = []
       @entries_by_spec = Hash.new { |h, k| h[k] = [] }
@@ -368,6 +369,19 @@ module Hurui
 
         idxs.each { |i| found[i] = true if allowed_set[i] }
       end
+
+      # Ruby's Coverage only increments a `def foo(x = 1)` header line at class load time,
+      # not on method invocation. For parameter mutations on the def header line, map to any
+      # example that executed a line inside the enclosing method body.
+      if found.empty? && (subj_range = @subject_line_ranges[mutation.subject_name]) && mutation.line == subj_range.begin
+        subj_range.each do |ln|
+          idxs = file_map[ln]
+          next unless idxs
+
+          idxs.each { |i| found[i] = true if allowed_set[i] }
+        end
+      end
+
       found.keys
     end
 
