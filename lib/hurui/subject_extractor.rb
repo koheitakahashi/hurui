@@ -53,6 +53,7 @@ module Hurui
         @source_index = source_index
         @disabled_lines = disabled_lines
         @namespace_stack = []
+        @nesting_stack = []
         @visibility_stack = [:public]
         @singleton_depth = 0
         @pending_abstract_sig = false
@@ -61,12 +62,12 @@ module Hurui
 
       def visit_class_node(node)
         name = constant_path_name(node.constant_path)
-        with_scope(name) { super }
+        with_scope(:class, name) { super }
       end
 
       def visit_module_node(node)
         name = constant_path_name(node.constant_path)
-        with_scope(name) { super }
+        with_scope(:module, name) { super }
       end
 
       def visit_singleton_class_node(node)
@@ -86,6 +87,14 @@ module Hurui
         # Skip Sorbet `sig { ... }` / `sig(:final) { ... }` / `T::Sig::WithoutRuntime.sig { ... }` blocks.
         if node.name == :sig && !node.block.nil? && sorbet_sig_call?(node)
           @pending_abstract_sig = abstract_sig_block?(node.block)
+          return
+        end
+
+        # Handle ActiveSupport::Concern `class_methods do ... end` blocks, which define
+        # methods on the enclosing module's `::ClassMethods` submodule.
+        if node.receiver.nil? && node.name == :class_methods && node.arguments.nil? && !node.block.nil? &&
+           @nesting_stack.last&.first == :module
+          with_scope(:module, "ClassMethods") { visit(node.block) }
           return
         end
 
@@ -144,6 +153,7 @@ module Hurui
         @subjects << Subject.new(
           file_path: @file_path,
           namespace: @namespace_stack.join("::"),
+          lexical_nesting: @nesting_stack.dup,
           method_name: node.name.to_s,
           singleton: singleton,
           visibility: visibility,
@@ -164,16 +174,18 @@ module Hurui
 
       private
 
-      def with_scope(name)
+      def with_scope(kind, name)
         return unless name
 
         @namespace_stack.push(name)
+        @nesting_stack.push([kind, name])
         @visibility_stack.push(:public)
         @pending_abstract_sig = false
         yield
       ensure
         @pending_abstract_sig = false
         @visibility_stack.pop
+        @nesting_stack.pop
         @namespace_stack.pop
       end
 

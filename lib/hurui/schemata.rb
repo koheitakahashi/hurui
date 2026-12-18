@@ -13,8 +13,8 @@ module Hurui
   #   3. Visibility preservation (`public` / `private` / `protected` / singleton methods)
   #   4. Automatic fallback (`DefFallback`) for unsupported constructs (default args, rescue/ensure, etc.)
   class Schemata
-    CompiledMethod = Data.define(:subject_name, :namespace, :method_name, :singleton, :visibility, :file_path, :start_line, :source, :mutation_ids)
-    DefFallback = Data.define(:mutation_id, :namespace, :method_name, :singleton, :visibility, :file_path, :start_line, :mutated_def, :original_def)
+    CompiledMethod = Data.define(:subject_name, :namespace, :lexical_nesting, :method_name, :singleton, :visibility, :file_path, :start_line, :source, :mutation_ids)
+    DefFallback = Data.define(:mutation_id, :namespace, :lexical_nesting, :method_name, :singleton, :visibility, :file_path, :start_line, :mutated_def, :original_def)
 
     Plan = Data.define(:compiled_methods, :schemata_ids, :fallbacks) do
       def schemata?(mutation_id)
@@ -39,7 +39,10 @@ module Hurui
         next unless target_mod
 
         begin
-          eval_def_in_module(target_mod, cm.source, cm.method_name, cm.visibility, cm.singleton, cm.file_path, cm.start_line)
+          eval_def_in_module(
+            target_mod, cm.source, cm.method_name, cm.visibility, cm.singleton, cm.file_path, cm.start_line,
+            lexical_nesting: cm.lexical_nesting
+          )
           cm.mutation_ids.each { |id| installed_ids[id] = true }
         rescue StandardError
           # If a class is dynamically constructed or frozen, mutations fall back cleanly.
@@ -53,7 +56,10 @@ module Hurui
       target_mod = resolve_target_module(fb.namespace, fb.singleton)
       return false unless target_mod
 
-      eval_def_in_module(target_mod, fb.mutated_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line)
+      eval_def_in_module(
+        target_mod, fb.mutated_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line,
+        lexical_nesting: fb.lexical_nesting
+      )
       true
     end
 
@@ -61,7 +67,10 @@ module Hurui
       target_mod = resolve_target_module(fb.namespace, fb.singleton)
       return false unless target_mod
 
-      eval_def_in_module(target_mod, fb.original_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line)
+      eval_def_in_module(
+        target_mod, fb.original_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line,
+        lexical_nesting: fb.lexical_nesting
+      )
       true
     end
 
@@ -78,8 +87,9 @@ module Hurui
       nil
     end
 
-    def self.eval_def_in_module(target_mod, def_source, method_name, visibility, singleton, file_path, start_line)
-      # For `def self.foo` evaluated inside `mod.singleton_class`, strip `self.` so it defines on the singleton class cleanly.
+    def self.eval_def_in_module(target_mod, def_source, method_name, visibility, singleton, file_path, start_line, lexical_nesting: [])
+      # For `def self.foo` evaluated inside `mod.singleton_class` or `class << self`,
+      # strip `self.` so it defines on the singleton class cleanly.
       code = if singleton
                def_source.sub(/\A(\s*def\s+)self\./, '\1')
              else
@@ -90,11 +100,33 @@ module Hurui
       $VERBOSE = nil
       begin
         Sorbet.redefine_method(target_mod, method_name, visibility, singleton) do
-          target_mod.module_eval(code, file_path, start_line)
+          if lexical_nesting && !lexical_nesting.empty?
+            eval_with_lexical_nesting(target_mod, lexical_nesting, singleton, code, file_path, start_line)
+          else
+            target_mod.module_eval(code, file_path, start_line)
+          end
         end
       ensure
         $VERBOSE = prev_verbose
       end
+    end
+
+    # Re-evaluates `code` wrapped in its original lexical `module`/`class` nesting via
+    # TOPLEVEL_BINDING so `Module.nesting` and unqualified sibling constant lookups
+    # (e.g. `ContentItem` inside `module Spree; module Stock; class Package`) resolve
+    # identically to the original source file.
+    def self.eval_with_lexical_nesting(target_mod, lexical_nesting, singleton, code, file_path, start_line)
+      openers = lexical_nesting.each_with_index.map do |(kind, name), idx|
+        scoped = idx == 0 && !name.start_with?("::") ? "::#{name}" : name
+        "#{kind} #{scoped}"
+      end
+      openers << "class << self" if singleton
+      closers = Array.new(openers.length, "end").join("; ")
+      wrapped = "#{openers.join('; ')}\n#{code}\n#{closers}"
+      eval_line = [start_line - 1, 1].max
+      Kernel.eval(wrapped, TOPLEVEL_BINDING, file_path, eval_line) # rubocop:disable Security/Eval
+    rescue TypeError, NameError
+      target_mod.module_eval(code, file_path, start_line)
     end
 
     def initialize(source:, subjects:, mutations:)
@@ -231,6 +263,7 @@ module Hurui
       CompiledMethod.new(
         subject_name: subject.name,
         namespace: subject.namespace,
+        lexical_nesting: subject.lexical_nesting,
         method_name: subject.method_name,
         singleton: subject.singleton?,
         visibility: subject.visibility,
@@ -291,6 +324,7 @@ module Hurui
       fallbacks[m.id] = DefFallback.new(
         mutation_id: m.id,
         namespace: subject.namespace,
+        lexical_nesting: subject.lexical_nesting,
         method_name: subject.method_name,
         singleton: subject.singleton?,
         visibility: subject.visibility,

@@ -278,4 +278,109 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data.dig("summary", "killed")).to be >= 2
     end
   end
+
+  it "resolves examples included via it_behaves_like from external shared_examples files" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      FileUtils.mkdir_p(File.join(dir, "spec/support"))
+
+      File.write(File.join(dir, "spec/spec_helper.rb"), <<~RUBY)
+        $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+        require_relative "support/shared_greeter"
+      RUBY
+
+      File.write(File.join(dir, "lib/greeter.rb"), <<~RUBY)
+        class Greeter
+          def greet(name)
+            "Hello, \#{name}!"
+          end
+        end
+      RUBY
+
+      File.write(File.join(dir, "spec/support/shared_greeter.rb"), <<~RUBY)
+        RSpec.shared_examples "a greeter" do
+          it "greets by name" do
+            expect(subject.greet("World")).to eq("Hello, World!")
+          end
+        end
+      RUBY
+
+      File.write(File.join(dir, "spec/greeter_spec.rb"), <<~RUBY)
+        require "spec_helper"
+        require "greeter"
+        RSpec.describe Greeter do
+          subject { described_class.new }
+          it_behaves_like "a greeter"
+        end
+      RUBY
+
+      out, err, status = run_hurui("run", "lib/greeter.rb", "--spec", "spec/greeter_spec.rb", "-j", "2", "--format", "json", "--no-progress", chdir: dir)
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+
+      data = JSON.parse(out)
+      expect(data["baseline_failed"]).to be(false)
+      expect(data.dig("summary", "unresolved")).to eq(0)
+      expect(data.dig("summary", "errors")).to eq(0)
+      expect(data.dig("summary", "killed")).to be >= 1
+    end
+  end
+
+  it "runs before(:all)/after(:all) once per declaring group and propagates before(:all) ivars" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      FileUtils.mkdir_p(File.join(dir, "spec"))
+
+      File.write(File.join(dir, "spec/spec_helper.rb"), "$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))\n")
+
+      File.write(File.join(dir, "lib/checker.rb"), <<~RUBY)
+        class Checker
+          def valid_length?(str, max)
+            str.length <= max
+          end
+        end
+      RUBY
+
+      File.write(File.join(dir, "spec/checker_spec.rb"), <<~RUBY)
+        require "spec_helper"
+        require "checker"
+
+        class TempFixtureConst
+          MAX = 5
+        end
+
+        RSpec.describe Checker do
+          before(:all) do
+            @shared_limit = TempFixtureConst::MAX
+          end
+
+          after(:all) do
+            Object.send(:remove_const, :TempFixtureConst) if defined?(TempFixtureConst)
+          end
+
+          context "when within limit" do
+            it "returns true" do
+              expect(TempFixtureConst::MAX).to eq(5)
+              expect(described_class.new.valid_length?("abc", @shared_limit)).to be(true)
+              expect(described_class.new.valid_length?("abcde", @shared_limit)).to be(true)
+            end
+          end
+
+          context "when over limit" do
+            it "returns false" do
+              expect(TempFixtureConst::MAX).to eq(5)
+              expect(described_class.new.valid_length?("abcdef", @shared_limit)).to be(false)
+            end
+          end
+        end
+      RUBY
+
+      out, err, status = run_hurui("run", "lib/checker.rb", "--spec", "spec/checker_spec.rb", "-j", "2", "--format", "json", "--no-progress", chdir: dir)
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+
+      data = JSON.parse(out)
+      expect(data["baseline_failed"]).to be(false)
+      expect(data.dig("summary", "errors")).to eq(0)
+      expect(data.dig("summary", "killed")).to eq(data.dig("summary", "total"))
+    end
+  end
 end
