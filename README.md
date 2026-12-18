@@ -1,5 +1,7 @@
 # hurui (ふるい)
 
+[![CI](https://github.com/koheitakahashi/hurui/actions/workflows/ci.yml/badge.svg)](https://github.com/koheitakahashi/hurui/actions/workflows/ci.yml)
+
 **Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec), powered by Prism and Mutant Schemata.**
 
 `hurui` (ふるい = sieve) is a clean-slate, zero-native-extension mutation testing gem built specifically for speed, Rails compatibility, and long-term maintainability:
@@ -55,9 +57,24 @@ Add to your `Gemfile`:
 
 ```ruby
 group :development, :test do
+  gem "hurui"
+end
+```
+
+Or install from GitHub before the first RubyGems release:
+
+```ruby
+group :development, :test do
   gem "hurui", github: "koheitakahashi/hurui"
 end
 ```
+
+## Requirements & Known Limitations
+
+- **Ruby**: `>= 3.3.0` (uses the official `prism` parser).
+- **OS**: Linux and macOS (requires POSIX `fork` and process groups; Windows is not supported).
+- **Test Framework**: RSpec (`rspec-core` / `rspec-rails`). Minitest is not currently supported.
+- **Method Scope**: Targets statically defined `def` methods (instance, singleton, `module_function`, and `ActiveSupport::Concern` `class_methods`). Dynamically generated `define_method` bodies are skipped.
 
 ## Usage
 
@@ -88,9 +105,77 @@ bundle exec hurui run app/services --incremental --min-score 0.85
 bundle exec hurui subjects app/models/order.rb
 ```
 
+### Sample Output
+
+```text
+Hurui v0.1.0 — PASS (score: 86.54%)
+----------------------------------------------------------------
+Total: 312 | Killed: 270 | Survived: 42 | Uncovered: 0 | Timeout: 0 | Error: 0
+Duration: 0.188s (plan: 0.012s, base: 0.031s, exec: 0.145s) | 1660 mut/s
+
+Findings (42):
+
+  [SURVIVED] OrderPricing#discount (comparison_operator) at app/models/order_pricing.rb:42
+    - if subtotal >= 10_000
+    + if subtotal > 10_000
+```
+
+## Configuration (`.hurui.yml`)
+
+Run `bundle exec hurui init` to create `.hurui.yml` (or place it at `config/hurui.yml`):
+
+```yaml
+profile: default            # default | strict
+format: text                # text | json | html
+min_score: 0.0              # 0.0..1.0; exit 1 if score is below threshold
+jobs: null                  # default: auto-detected CPU performance cores
+skip_uncovered: true        # mark uncovered lines without executing specs
+skip_heredoc_literals: false
+skip_sites: []              # logging, debug_output, error_messages, requires
+probe_first: false          # run method-body raise probe to skip untested methods
+stop_on_kill: true          # stop on first failing example per mutation
+incremental: false          # cache per-method verdicts in .hurui/cache
+cache_dir: .hurui/cache
+fallback_to_full_suite: false
+copy_worker_databases: true # automatic SQLite/PostgreSQL/MySQL worker DB isolation
+suggest_tests: false
+spec_mappings:
+  app/models/order.rb:
+    - spec/models/order_spec.rb
+    - spec/requests/checkout_spec.rb
+```
+
+### Key CLI Options
+
+| Flag | Description |
+| --- | --- |
+| `-j, --jobs N` | Number of persistent Zygote workers (default: auto P-cores) |
+| `--profile default\|strict` / `--strict` | Operator profile (`--strict` adds operand promotion, symbol-to-nil, call-to-nil) |
+| `--since REF` | Mutate only lines changed since Git `REF` (e.g. `origin/main`) |
+| `--target EXPR` | Filter subjects (`Foo#bar`, `Foo.`, `Foo*`, `source:app/services/**`) |
+| `--spec FILES` / `--spec-dir DIR` / `--spec-pattern GLOB` | Explicit or filtered RSpec files |
+| `--fallback-full-suite` | Fall back to `spec/**/*_spec.rb` when spec auto-resolution finds no match |
+| `--skip-sites LIST` | Skip noisy mutation sites (`logging,debug_output,error_messages,requires`) |
+| `-f, --format text\|json\|html` / `--output FILE` | Report format and output destination |
+| `--min-score FLOAT` / `--fail-fast [N]` | CI quality gate and early-stop controls |
+| `--incremental` / `--probe-first` | Digest caching and untested-method short-circuiting |
+| `-t, --timeout SEC` / `--timeout-factor K` | Fixed or adaptive per-mutation process-group timeout |
+| `--preload FILE` / `--no-preload` | Preload helper before forking (auto-detects `rails_helper` / `spec_helper`) |
+| `--[no-]copy-worker-databases` | Enable or disable automatic per-worker database cloning |
+| `--suggest-tests` | Print targeted RSpec hints for surviving/uncovered mutations |
+
+## Database Isolation Prerequisites (Rails / ActiveRecord)
+
+When `-j > 1` and `copy_worker_databases: true` (the default), `hurui` automatically provisions an isolated test database per worker and cleans it up on exit:
+
+- **SQLite**: Checkpoints WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies the test DB file into an isolated temp directory per worker (works with Rails engines / dummy apps).
+- **PostgreSQL**: Clones the test database via `CREATE DATABASE ... TEMPLATE ...` and drops clones via `DROP DATABASE ... WITH (FORCE)`. Requires the test DB user to have **`CREATEDB`** privilege.
+- **MySQL (`mysql2` / `trilogy`)**: Clones table schemas and migration metadata per worker and drops clones on exit. Requires the test DB user to have **`CREATE`** and **`DROP`** database privileges.
+- **Pre-provisioned DBs (`TEST_ENV_NUMBER`)**: If your CI already provisions per-worker databases (e.g. `parallel_tests`), pass `--no-copy-worker-databases` or configure `database.yml` with `TEST_ENV_NUMBER`; `hurui` sets `TEST_ENV_NUMBER` per worker slot automatically.
+
 ## Disabling Specific Methods
 
-Add `# hurui:disable` on the `def` line or the line immediately above it:
+Add `# hurui:disable` on the `def` line or the line immediately above it (`# evilution:disable` is also recognized for zero-friction migration):
 
 ```ruby
 # hurui:disable
@@ -103,6 +188,7 @@ end
 
 ```bash
 bundle exec rspec
+bundle exec rubocop
 ```
 
 ## License
