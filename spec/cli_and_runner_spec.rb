@@ -444,4 +444,46 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data.dig("summary", "errors")).to eq(0)
     end
   end
+
+  it "keeps incremental cache hits across unrelated line shifts and supports git diff.noprefix + untracked files" do
+    Dir.mktmpdir do |dir|
+      create_sample_project(dir)
+
+      _out1, err1, st1 = run_hurui("run", "lib/pricing.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
+      expect(st1.exitstatus).to eq(0), "stderr: #{err1}"
+
+      pricing_path = File.join(dir, "lib/pricing.rb")
+      File.write(pricing_path, "# Extra header comment\n#{File.read(pricing_path)}")
+
+      out2, err2, st2 = run_hurui("run", "lib/pricing.rb", "--incremental", "--format", "json", "--no-progress", chdir: dir)
+      expect(st2.exitstatus).to eq(0), "stderr: #{err2}"
+      data2 = JSON.parse(out2)
+      expect(data2.dig("summary", "cached")).to eq(data2.dig("summary", "total"))
+
+      system("git", "init", "-q", chdir: dir)
+      system("git", "config", "diff.noprefix", "true", chdir: dir)
+      system("git", "add", ".", chdir: dir)
+      system("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init", chdir: dir)
+
+      File.write(pricing_path, File.read(pricing_path).sub("20 : 10", "25 : 10"))
+      File.write(File.join(dir, "spec/pricing_spec.rb"), File.read(File.join(dir, "spec/pricing_spec.rb")).sub("eq(40)", "eq(50)"))
+
+      File.write(File.join(dir, "lib/new_helper.rb"), "class NewHelper\n  def inc(x)\n    x + 1\n  end\nend\n")
+      File.write(File.join(dir, "spec/new_helper_spec.rb"), <<~RUBY)
+        require "spec_helper"
+        require "new_helper"
+        RSpec.describe NewHelper do
+          it "increments" do
+            expect(described_class.new.inc(2)).to eq(3)
+          end
+        end
+      RUBY
+
+      out_git, err_git, st_git = run_hurui("run", "--since", "HEAD", "--format", "json", "--no-progress", chdir: dir)
+      expect(st_git.exitstatus).to eq(0), "stderr: #{err_git}\nstdout: #{out_git}"
+      data_git = JSON.parse(out_git)
+      expect(data_git.dig("summary", "killed")).to be >= 4
+      expect(data_git.dig("summary", "errors")).to eq(0)
+    end
+  end
 end

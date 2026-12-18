@@ -46,7 +46,7 @@ module Hurui
           unresolved: serialize_list(report.unresolved_results, report)
         }
 
-        payload[:killed] = serialize_list(report.results.select(&:killed?), report) if @config.verbose?
+        payload[:killed] = serialize_list(report.results.select(&:killed?), report) if @config.include_killed?
 
         "#{JSON.pretty_generate(payload)}\n"
       end

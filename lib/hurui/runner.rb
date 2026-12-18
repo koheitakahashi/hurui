@@ -12,9 +12,10 @@ module Hurui
     def extract_subjects
       subjects = []
       @config.target_files.each do |file|
-        next unless File.exist?(file)
+        full = @config.resolve_in_root(file)
+        next unless File.exist?(full)
 
-        source = File.read(file)
+        source = File.read(full)
         index = SourceIndex.new(source)
         SubjectExtractor.extract(file, source, source_index: index).each do |subj|
           subjects << subj if @config.subject_matches_target?(subj)
@@ -42,12 +43,15 @@ module Hurui
       disabled_count = 0
       cache_keys_by_subject = {}
       uncached_mutations_by_subject = Hash.new { |hash, key| hash[key] = [] }
+      subject_start_offsets = {}
+      subject_id_by_mutation = {}
       id_counter = [0]
 
       @config.target_files.each do |file|
-        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(file)
+        full = @config.resolve_in_root(file)
+        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
 
-        source = File.read(file)
+        source = File.read(full)
         index = SourceIndex.new(source)
         sources_by_file[file] = source
         source_indices[file] = index
@@ -72,7 +76,9 @@ module Hurui
             light: @config.light?,
             skip_sites: @config.skip_sites,
             skip_heredoc_literals: @config.skip_heredoc_literals?,
-            probe_first: @config.probe_first?
+            probe_first: @config.probe_first?,
+            enable_operators: @config.enable_operators,
+            disable_operators: @config.disable_operators
           )
           next if muts.empty?
 
@@ -87,18 +93,22 @@ module Hurui
             next
           end
 
+          subject_id = [file, subject.name, subject.start_offset]
+          subject_start_offsets[subject_id] = subject.start_offset
+
           if cache
             key = cache.subject_key(subject, source, resolved_specs)
-            if (hit = cache.fetch(key, muts))
+            if (hit = cache.fetch(key, muts, subject_start_offset: subject.start_offset))
               cached_results.concat(hit)
               cached_count += hit.length
               next
             end
-            cache_keys_by_subject[subject.name] = key
+            cache_keys_by_subject[subject_id] = key
           end
 
+          muts.each { |mutation| subject_id_by_mutation[mutation.id] = subject_id }
           all_mutations.concat(muts)
-          uncached_mutations_by_subject[subject.name] = muts
+          uncached_mutations_by_subject[subject_id] = muts
         end
       end
 
@@ -205,13 +215,13 @@ module Hurui
       ordered_executed = all_mutations.filter_map { |mutation| results_by_id[mutation.id] }
 
       if cache
-        by_subject = ordered_executed.group_by { |result| result.mutation.subject_name }
-        by_subject.each do |subj_name, subj_results|
-          key = cache_keys_by_subject[subj_name]
-          expected = uncached_mutations_by_subject[subj_name]
+        by_subject = ordered_executed.group_by { |result| subject_id_by_mutation[result.mutation.id] }
+        by_subject.each do |subject_id, subj_results|
+          key = cache_keys_by_subject[subject_id]
+          expected = uncached_mutations_by_subject[subject_id]
           next unless key && expected && subj_results.length == expected.length
 
-          cache.store(key, subj_results)
+          cache.store(key, subj_results, subject_start_offset: subject_start_offsets[subject_id] || 0)
         end
       end
 

@@ -325,7 +325,7 @@ module Hurui
         p_read.close
         p_write.close
         Process.setpgrp
-        unless @config.verbose?
+        unless @config.debug?
           $stdout.reopen(File::NULL, "w")
           $stderr.reopen(File::NULL, "w")
         end

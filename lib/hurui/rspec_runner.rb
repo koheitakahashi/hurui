@@ -86,7 +86,7 @@ module Hurui
       start_coverage!
 
       %w[lib spec].each do |dir|
-        abs = File.expand_path(dir)
+        abs = File.expand_path(@config.resolve_in_root(dir))
         $LOAD_PATH.unshift(abs) if File.directory?(abs) && !$LOAD_PATH.include?(abs)
       end
 
@@ -98,7 +98,7 @@ module Hurui
       RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
       RSpec.configuration.reporter = @null_reporter if RSpec.configuration.respond_to?(:reporter=)
 
-      unique_files = Array(spec_files).map { |file| canonical_path(file) }.uniq.select { |file| File.exist?(file) }
+      unique_files = Array(spec_files).map { |file| canonical_path(@config.resolve_in_root(file)) }.uniq.select { |file| File.exist?(file) }
       unique_files.each { |file| load(file) }
       @loaded_spec_files = unique_files
 
@@ -217,7 +217,7 @@ module Hurui
     # durations, and record per-example line coverage for all `target_files`.
     def run_baseline(target_files:) # rubocop:disable Naming/PredicateMethod
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      abs_targets = Array(target_files).map { |file| canonical_path(file) }.uniq
+      abs_targets = Array(target_files).map { |file| canonical_path(@config.resolve_in_root(file)) }.uniq
       start_coverage! unless @coverage_available
 
       $__hurui_m = 0
@@ -536,7 +536,7 @@ module Hurui
 
     def resolved_spec_indices(spec_files)
       @spec_indices_cache[spec_files] ||= begin
-        all_indices = Array(spec_files).flat_map { |file| @entries_by_spec[canonical_path(file)] || [] }.uniq
+        all_indices = Array(spec_files).flat_map { |file| @entries_by_spec[canonical_path(@config.resolve_in_root(file))] || [] }.uniq
         allowed_set = all_indices.to_h { |idx| [idx, true] }
         any_context_hooks = all_indices.any? { |idx| @entries[idx].has_context_hooks }
         [all_indices, allowed_set, any_context_hooks]
@@ -546,7 +546,7 @@ module Hurui
     def covering_examples_for(mutation, allowed_set)
       return [] unless @coverage_available
 
-      abs_file = canonical_path(mutation.file_path)
+      abs_file = canonical_path(@config.resolve_in_root(mutation.file_path))
       file_map = @line_coverage[abs_file]
       return [] if file_map.empty?
 

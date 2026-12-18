@@ -118,7 +118,9 @@ module Hurui
       light: false,
       skip_sites: [],
       skip_heredoc_literals: false,
-      probe_first: false
+      probe_first: false,
+      enable_operators: [],
+      disable_operators: []
     )
       new(
         subject,
@@ -129,7 +131,9 @@ module Hurui
         light: light,
         skip_sites: skip_sites,
         skip_heredoc_literals: skip_heredoc_literals,
-        probe_first: probe_first
+        probe_first: probe_first,
+        enable_operators: enable_operators,
+        disable_operators: disable_operators
       ).generate
     end
 
@@ -142,7 +146,9 @@ module Hurui
       light: false,
       skip_sites: [],
       skip_heredoc_literals: false,
-      probe_first: false
+      probe_first: false,
+      enable_operators: [],
+      disable_operators: []
     )
       @subject = subject
       @source = source
@@ -151,7 +157,15 @@ module Hurui
       @id_counter = id_counter || [0]
       @light = light
       @skip_sites = skip_sites.to_h { |site| [site.to_s, true] }
-      @disabled_operators = Array(subject.disabled_operators).to_h { |op| [op.to_sym, true] }
+      enabled = Array(enable_operators).map(&:to_sym)
+      @enabled_operators = if enabled.empty?
+                             nil
+                           else
+                             set = enabled.to_h { |op| [op, true] }
+                             set[:method_body_raise] = true if probe_first
+                             set
+                           end
+      @disabled_operators = (Array(disable_operators) + Array(subject.disabled_operators)).to_h { |op| [op.to_sym, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @def_start = subject.start_offset
@@ -183,7 +197,9 @@ module Hurui
     end
 
     def emit(operator:, offset:, length:, replacement:, whole_body: false)
-      return if @disabled_operators.key?(operator.to_sym)
+      op = operator.to_sym
+      return if @disabled_operators.key?(op)
+      return if @enabled_operators && !@enabled_operators.key?(op)
       return if offset < @def_start || (offset + length) > @subject.end_offset
       return if length == replacement.bytesize && @source.byteslice(offset, length) == replacement
 

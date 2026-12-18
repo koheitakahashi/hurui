@@ -47,4 +47,29 @@ RSpec.describe Hurui::SpecResolver do
       end
     end
   end
+
+  it "supports glob/directory spec_mappings, combines direct+grouped specs, and avoids deep basename false matches" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "spec/services"))
+      FileUtils.mkdir_p(File.join(dir, "spec/models/order"))
+      File.write(File.join(dir, "spec/services/billing_spec.rb"), "")
+      File.write(File.join(dir, "spec/models/order_spec.rb"), "")
+      File.write(File.join(dir, "spec/models/order/discount_spec.rb"), "")
+      File.write(File.join(dir, "spec/validator_spec.rb"), "")
+      FileUtils.mkdir_p(File.join(dir, "spec/reporter"))
+      File.write(File.join(dir, "spec/reporter/text_spec.rb"), "")
+
+      cfg = Hurui::Config.new(
+        skip_config_file: true,
+        root: dir,
+        spec_mappings: { "app/services/**/*.rb" => ["spec/services/"] }
+      )
+      resolver = described_class.new(cfg)
+
+      expect(resolver.resolve("app/services/billing/charge.rb")).to eq(["spec/services/billing_spec.rb"])
+      expect(resolver.resolve("app/models/order.rb")).to eq(["spec/models/order_spec.rb", "spec/models/order/discount_spec.rb"])
+      expect(resolver.resolve("lib/hurui/reporter/text.rb")).to eq(["spec/reporter/text_spec.rb"])
+      expect(resolver.resolve("app/domain/billing/validator.rb")).to eq([])
+    end
+  end
 end

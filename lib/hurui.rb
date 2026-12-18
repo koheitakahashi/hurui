@@ -4,7 +4,11 @@ require_relative "hurui/version"
 
 module Hurui
   class Error < StandardError; end
+  class ConfigurationError < Error; end
 
+  autoload :Logger,           File.expand_path("hurui/logger", __dir__)
+  autoload :ConfigLoader,     File.expand_path("hurui/config_loader", __dir__)
+  autoload :TargetResolver,   File.expand_path("hurui/target_resolver", __dir__)
   autoload :Config,           File.expand_path("hurui/config", __dir__)
   autoload :GitDiff,          File.expand_path("hurui/git_diff", __dir__)
   autoload :SourceIndex,      File.expand_path("hurui/source_index", __dir__)
