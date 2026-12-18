@@ -486,4 +486,50 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data_git.dig("summary", "errors")).to eq(0)
     end
   end
+
+  it "exposes Hurui.run, Hurui.subjects, and standalone Hurui::RakeTask as clean public Ruby APIs" do
+    require "hurui/rake_task"
+    expect(Hurui.operators).to include(:comparison_operator, :arithmetic_operator)
+    expect(Hurui.reporters).to include(:text, :json, :html, :github)
+
+    Dir.mktmpdir do |dir|
+      create_sample_project(dir)
+      subjects = Hurui.subjects(skip_config_file: true, root: dir, target_files: ["lib/pricing.rb"])
+      expect(subjects.map(&:name)).to eq(["Pricing#discount", "Pricing#untouched_method"])
+
+      fake_integration = Class.new(Hurui::Integration::Base) do
+        def load_specs(_spec_files) = 0
+        def run_baseline_isolated(target_files:) = !target_files.nil? # rubocop:disable Naming/PredicateMethod
+        def run_mutation(_mutation, spec_files:, **) = { status: :killed, killing_test: spec_files.first, examples_run: 1, duration: 0.0, error_message: nil }
+      end.new
+      report = Hurui.run(
+        skip_config_file: true,
+        root: dir,
+        target_files: ["lib/pricing.rb"],
+        spec_files: ["spec/pricing_spec.rb"],
+        jobs: 1,
+        progress: false,
+        integration: fake_integration
+      )
+      expect(report.total).to be > 0
+      expect(report.killed).to eq(report.total)
+    end
+
+    lib_dir = File.expand_path("../lib", __dir__)
+    out_rt, err_rt, st_rt = Open3.capture3(
+      RbConfig.ruby, "-I", lib_dir, "-rhurui/rake_task", "-e", "puts Hurui::CLI.name"
+    )
+    expect(st_rt.exitstatus).to eq(0), "stderr: #{err_rt}"
+    expect(out_rt.strip).to eq("Hurui::CLI")
+
+    rake_app = Rake::Application.new
+    prev_app = Rake.application
+    begin
+      Rake.application = rake_app
+      Hurui::RakeTask.new(:hurui_test_task) { |task| task.options = ["--version"] }
+      expect(rake_app.lookup(:hurui_test_task)).not_to be_nil
+    ensure
+      Rake.application = prev_app
+    end
+  end
 end

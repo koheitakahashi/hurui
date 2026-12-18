@@ -8,7 +8,7 @@ module Hurui
   # @api public
   class Config
     CONFIG_FILES = ConfigLoader::DEFAULT_FILES
-    VALID_FORMATS = %i[text json html github].freeze
+    VALID_FORMATS = Reporter::Registry::BUILTINS.keys.freeze
     VALID_PROFILES = %i[default light].freeze
     VALID_SKIP_SITES = %w[logging debug_output error_messages requires].freeze
     ADDITIVE_ARRAY_KEYS = %i[exclude skip_sites].freeze
@@ -270,9 +270,9 @@ module Hurui
     end
 
     def validate_enums!
-      unless VALID_FORMATS.include?(@format)
+      unless Reporter::Registry.registered?(@format)
         raise ConfigurationError,
-              "Invalid format '#{@format}'. Expected one of: #{VALID_FORMATS.join(", ")}"
+              "Invalid format '#{@format}'. Expected one of: #{Reporter::Registry.formats.join(", ")}"
       end
 
       unless VALID_PROFILES.include?(@profile)
@@ -305,7 +305,7 @@ module Hurui
     end
 
     def validate_operators!
-      known = Mutator.operator_names
+      known = Mutator::Operators.names
       invalid = (@enable_operators + @disable_operators).uniq - known
       return if invalid.empty?
 

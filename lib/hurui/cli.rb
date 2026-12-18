@@ -180,23 +180,23 @@ module Hurui
     end
 
     def write_report(config, report)
-      reporter = build_reporter(config)
-      output_text = reporter.render(report)
+      reporter = Reporter.fetch(config.format, config: config)
       if config.output
+        output_text = render_report(reporter, report, io: nil)
         FileUtils.mkdir_p(File.dirname(config.output)) unless File.dirname(config.output) == "."
         File.write(config.output, output_text)
         @stdout.puts "Wrote #{config.format} report to #{config.output}" unless config.quiet?
       else
+        output_text = render_report(reporter, report, io: @stdout)
         @stdout.print(output_text) unless config.quiet? && config.text?
       end
     end
 
-    def build_reporter(config)
-      case config.format
-      when :json then Reporter::Json.new(config: config)
-      when :html then Reporter::Html.new(config: config)
-      when :github then Reporter::Github.new(config: config)
-      else Reporter::Text.new(config: config)
+    def render_report(reporter, report, io:)
+      if reporter.is_a?(Reporter::Text)
+        reporter.render(report, io: io)
+      else
+        reporter.render(report)
       end
     end
 
@@ -313,7 +313,7 @@ module Hurui
     end
 
     def register_output_options(opts, opts_hash, flags)
-      opts.on("-f", "--format FMT", "Output format: #{Config::VALID_FORMATS.join(", ")}") { |val| opts_hash[:format] = val.to_sym }
+      opts.on("-f", "--format FMT", "Output format: #{Reporter.formats.join(", ")}") { |val| opts_hash[:format] = val.to_sym }
       opts.on("--output FILE", "Write report to FILE instead of stdout") { |val| opts_hash[:output] = val }
       opts.on("--min-score FLOAT", Float, "Minimum mutation score (0.0..1.0) to pass") { |val| opts_hash[:min_score] = val }
       opts.on("--fail-fast [N]", Integer, "Stop and fail after N surviving mutants (default: 1)") { |val| opts_hash[:fail_fast] = val || 1 }

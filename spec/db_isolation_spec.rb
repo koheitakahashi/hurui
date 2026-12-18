@@ -134,4 +134,32 @@ RSpec.describe Hurui::DbIsolation do
     end
     expect(seen_seq).to eq([[:single_conn, 10], [:single_conn, 20]])
   end
+
+  it "drops partially created MySQL worker databases when table creation fails mid-clone" do
+    executed = []
+    fake_conn = Object.new
+    fake_conn.define_singleton_method(:select_rows) do |sql|
+      case sql
+      when /\ASHOW CREATE DATABASE/ then [["app_test", "CREATE DATABASE `app_test`"]]
+      when /\ASHOW FULL TABLES/ then [["users", "BASE TABLE"]]
+      when /\ASHOW CREATE TABLE/ then [["users", "CREATE TABLE `users` (id INT)"]]
+      else []
+      end
+    end
+    fake_conn.define_singleton_method(:execute) do |sql|
+      executed << sql
+      raise StandardError, "table ddl failed" if sql.start_with?("CREATE TABLE")
+    end
+
+    fake_ar = Module.new
+    fake_base = Module.new
+    fake_base.define_singleton_method(:connection) { fake_conn }
+    fake_ar.const_set(:Base, fake_base)
+    stub_const("ActiveRecord", fake_ar)
+
+    plan = Hurui::DbIsolation::Adapters::Mysql.prepare({ adapter: "mysql2", database: "app_test" }, 2, "deadbeef")
+    expect(plan).to be_nil
+    expect(executed.any? { |sql| sql.start_with?("CREATE DATABASE `app_test_h_deadbeef_w1`") }).to be(true)
+    expect(executed.count { |sql| sql == "DROP DATABASE IF EXISTS `app_test_h_deadbeef_w1`" }).to eq(2)
+  end
 end
