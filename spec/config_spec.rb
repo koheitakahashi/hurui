@@ -97,4 +97,37 @@ RSpec.describe Hurui::Config do
     expect(adaptive.effective_timeout(1.5, worker_count: 1)).to eq(15.0)
     expect(adaptive.effective_timeout(10.0, worker_count: 4)).to eq(30.0)
   end
+
+  it "excludes matching target files and line ranges via glob or directory prefix" do
+    cfg = described_class.new(
+      skip_config_file: true,
+      target_files: [
+        "app/models/order.rb:10-20",
+        "app/models/legacy/old_order.rb:5",
+        "app/services/generated_client.rb"
+      ],
+      exclude: ["app/models/legacy", "**/*_client.rb"]
+    )
+
+    expect(cfg.target_files).to eq(["app/models/order.rb"])
+    expect(cfg.line_ranges.keys).to eq(["app/models/order.rb"])
+    expect(cfg.excluded_path?("app/models/legacy/foo.rb")).to be(true)
+    expect(cfg.excluded_path?("app/models/order.rb")).to be(false)
+  end
+
+  it "loads an explicit config_file and raises Hurui::Error if missing" do
+    Dir.mktmpdir do |dir|
+      custom = File.join(dir, "ci.yml")
+      File.write(custom, "profile: light\nformat: github\nmin_score: 0.9\n")
+
+      cfg = described_class.new(config_file: custom)
+      expect(cfg.light?).to be(true)
+      expect(cfg.github?).to be(true)
+      expect(cfg.min_score).to eq(0.9)
+
+      expect do
+        described_class.new(config_file: File.join(dir, "missing.yml"))
+      end.to raise_error(Hurui::Error, /Config file not found/)
+    end
+  end
 end

@@ -27,4 +27,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Transparently preserves `sig` runtime wrappers during Schemata and fallback redefinitions, safely bypasses `final!` / `sig(:final)` / `override` hooks, skips `sig { abstract... }`, and mutates only value expressions inside `T.let` / `T.cast` / `T.must` / `T.unsafe` / `T.assert_type!`.
 - **CLI, Incremental Cache & Reporters**:
   - `hurui run`, `hurui subjects`, `hurui init`, `hurui version`.
-  - `--incremental` digest cache, `--min-score` CI gate, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` reporters.
+  - `--incremental` digest cache, `--min-score` CI gate, `--fail-fast`, `--suggest-tests`, `--exclude`, `-c` / `--config`, and `text` / `json` / `html` / `github` reporters.

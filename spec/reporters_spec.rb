@@ -93,4 +93,25 @@ RSpec.describe "Hurui Reporters" do
       expect(html).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
     end
   end
+
+  describe Hurui::Reporter::Github do
+    it "renders GitHub Actions workflow annotations with escaped properties and summary" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :github, min_score: 0.8, suggest_tests: true)
+      out = described_class.new(config: cfg).render(report)
+
+      expect(out).to include("::warning file=lib/tag_builder.rb,line=")
+      expect(out).to include("title=[SURVIVED]")
+      expect(out).to include("title=[UNCOVERED]")
+      expect(out).to include("%0A")
+      expect(out).to include("::error title=Hurui Minimum Score Not Met::")
+    end
+
+    it "renders an error annotation when baseline fails" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :github)
+      failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "line1\nline2")
+      out = described_class.new(config: cfg).render(failed)
+
+      expect(out).to eq("::error title=Hurui Baseline Failed::line1%0Aline2\n")
+    end
+  end
 end

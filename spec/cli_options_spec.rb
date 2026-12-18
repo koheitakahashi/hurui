@@ -44,5 +44,9 @@ RSpec.describe Hurui::CLI do
     err3 = StringIO.new
     expect(described_class.new(["run", "--format", "yaml", "lib/hurui.rb"], stderr: err3).run).to eq(2)
     expect(err3.string).to include("Invalid format")
+
+    err4 = StringIO.new
+    expect(described_class.new(["run", "--config", "nonexistent_hurui.yml", "lib/hurui.rb"], stderr: err4).run).to eq(2)
+    expect(err4.string).to include("Config file not found")
   end
 end

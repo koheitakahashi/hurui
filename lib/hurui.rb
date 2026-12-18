@@ -26,8 +26,9 @@ module Hurui
   autoload :CLI,              File.expand_path("hurui/cli", __dir__)
 
   module Reporter
-    autoload :Text, File.expand_path("hurui/reporter/text", __dir__)
-    autoload :Json, File.expand_path("hurui/reporter/json", __dir__)
-    autoload :Html, File.expand_path("hurui/reporter/html", __dir__)
+    autoload :Text,   File.expand_path("hurui/reporter/text", __dir__)
+    autoload :Json,   File.expand_path("hurui/reporter/json", __dir__)
+    autoload :Html,   File.expand_path("hurui/reporter/html", __dir__)
+    autoload :Github, File.expand_path("hurui/reporter/github", __dir__)
   end
 end

@@ -63,13 +63,14 @@ module Hurui
       File.write(path, <<~YAML)
         # Hurui mutation testing configuration
         profile: default            # default | light
-        format: text                # text | json | html
+        format: text                # text | json | html | github
         min_score: 0.0
         skip_uncovered: true
         stop_on_kill: true
         incremental: false
         copy_worker_databases: true
         skip_sites: []              # logging, debug_output, error_messages, requires
+        exclude: []                 # e.g. ["app/models/legacy/**/*.rb"]
         spec_mappings: {}
         # Example:
         #   app/models/order.rb:
@@ -123,6 +124,7 @@ module Hurui
       case config.format
       when :json then Reporter::Json.new(config: config)
       when :html then Reporter::Html.new(config: config)
+      when :github then Reporter::Github.new(config: config)
       else Reporter::Text.new(config: config)
       end
     end
@@ -146,6 +148,7 @@ module Hurui
       opts_hash = {}
       read_stdin = false
       spec_files = []
+      exclude_patterns = []
 
       parser = OptionParser.new do |o|
         o.banner = "Usage: hurui [run|subjects|init|version] [options] [files...]"
@@ -154,18 +157,20 @@ module Hurui
         o.separator ""
         o.separator "Options:"
 
+        o.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |v| opts_hash[:config_file] = v }
         o.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto P-cores)") { |v| opts_hash[:jobs] = v }
         o.on("-t", "--timeout SEC", Float, "Per-mutation timeout in seconds") { |v| opts_hash[:timeout] = v }
         o.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |v| opts_hash[:timeout_factor] = v }
         o.on("--timeout-floor SEC", Float, "Adaptive timeout floor (default: 10)") { |v| opts_hash[:timeout_floor] = v }
         o.on("--timeout-ceiling SEC", Float, "Adaptive timeout ceiling (default: 60)") { |v| opts_hash[:timeout_ceiling] = v }
 
-        o.on("-f", "--format FMT", "Output format: text, json, html") { |v| opts_hash[:format] = v.to_sym }
+        o.on("-f", "--format FMT", "Output format: text, json, html, github") { |v| opts_hash[:format] = v.to_sym }
         o.on("--output FILE", "Write report to FILE instead of stdout") { |v| opts_hash[:output] = v }
         o.on("--min-score FLOAT", Float, "Minimum mutation score (0.0..1.0) to pass") { |v| opts_hash[:min_score] = v }
         o.on("--fail-fast [N]", Integer, "Stop after N surviving mutants (default: 1)") { |v| opts_hash[:fail_fast] = v || 1 }
 
         o.on("--since REF", "Mutate only lines changed since Git REF (e.g. origin/main)") { |v| opts_hash[:since] = v }
+        o.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |v| exclude_patterns.concat(v) }
         o.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob)") { |v| opts_hash[:target] = v }
         o.on("--spec FILES", Array, "Explicit RSpec files (comma-separated; repeatable)") { |v| spec_files.concat(v) }
         o.on("--spec-dir DIR", "Include all *_spec.rb under DIR") { |v| spec_files << v }
@@ -211,6 +216,7 @@ module Hurui
 
       opts_hash[:target_files] = files unless files.empty?
       opts_hash[:spec_files] = spec_files unless spec_files.empty?
+      opts_hash[:exclude] = exclude_patterns unless exclude_patterns.empty?
 
       Config.new(**opts_hash)
     end

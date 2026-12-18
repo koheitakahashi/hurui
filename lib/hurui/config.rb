@@ -6,12 +6,13 @@ require "yaml"
 module Hurui
   class Config
     CONFIG_FILES = %w[.hurui.yml config/hurui.yml].freeze
-    VALID_FORMATS = %i[text json html].freeze
+    VALID_FORMATS = %i[text json html github].freeze
     VALID_PROFILES = %i[default light].freeze
     VALID_SKIP_SITES = %w[logging debug_output error_messages requires].freeze
 
     DEFAULTS = {
       target_files: [],
+      exclude: [],
       spec_files: [],
       spec_mappings: {},
       spec_pattern: nil,
@@ -45,24 +46,26 @@ module Hurui
       quiet: false
     }.freeze
 
-    attr_reader :target_files, :spec_files, :spec_mappings, :spec_pattern,
+    attr_reader :target_files, :exclude, :spec_files, :spec_mappings, :spec_pattern,
                 :since, :target, :preload, :jobs, :timeout,
                 :timeout_factor, :timeout_floor, :timeout_ceiling,
                 :format, :output, :min_score, :fail_fast, :profile,
                 :skip_uncovered, :skip_heredoc_literals, :skip_sites,
                 :probe_first, :incremental, :cache_dir, :baseline,
                 :stop_on_kill, :fallback_to_full_suite, :copy_worker_databases,
-                :suggest_tests, :progress, :line_ranges, :verbose, :quiet
+                :suggest_tests, :progress, :line_ranges, :verbose, :quiet, :config_file
 
     def initialize(**options)
       skip_config = options.delete(:skip_config_file)
-      file_opts = skip_config ? {} : load_config_file
+      @config_file = options.delete(:config_file)
+      file_opts = skip_config ? {} : load_config_file(@config_file)
       # Preserve explicit false values (e.g., preload: false, baseline: false)
       merged = DEFAULTS.merge(file_opts)
       options.each { |k, v| merged[k] = v unless v.nil? }
 
       raw_targets, parsed_ranges = parse_target_files_and_ranges(merged[:target_files])
       @target_files = raw_targets
+      @exclude = Array(merged[:exclude]).map { |p| normalize_path(p.to_s) }.reject(&:empty?).uniq
       @line_ranges = merge_line_ranges(merged[:line_ranges] || {}, parsed_ranges)
 
       @spec_files = Array(merged[:spec_files]).map { |p| normalize_path(p.to_s) }.uniq
@@ -107,6 +110,7 @@ module Hurui
       @quiet = merged[:quiet] ? true : false
 
       apply_since! if @since
+      apply_exclusions! unless @exclude.empty?
       freeze
     end
 
@@ -126,7 +130,18 @@ module Hurui
     def quiet? = @quiet
     def json? = @format == :json
     def html? = @format == :html
+    def github? = @format == :github
     def text? = @format == :text
+
+    def excluded_path?(path)
+      return false if @exclude.empty?
+
+      normalized = normalize_path(path.to_s)
+      @exclude.any? do |pattern|
+        File.fnmatch?(pattern, normalized, File::FNM_PATHNAME | File::FNM_EXTGLOB) ||
+          normalized.start_with?("#{pattern.chomp("/")}/")
+      end
+    end
 
     def effective_preload
       return nil if @preload == false
@@ -169,8 +184,14 @@ module Hurui
 
     private
 
-    def load_config_file
-      path = CONFIG_FILES.find { |f| File.exist?(f) }
+    def load_config_file(explicit_path = nil)
+      path = if explicit_path
+               raise Hurui::Error, "Config file not found: #{explicit_path}" unless File.exist?(explicit_path)
+
+               explicit_path
+             else
+               CONFIG_FILES.find { |f| File.exist?(f) }
+             end
       return {} unless path
 
       raw = YAML.safe_load_file(path, permitted_classes: [Symbol]) || {}
@@ -244,6 +265,11 @@ module Hurui
       diff = GitDiff.changed_lines(@since, only_files: only)
       @target_files = diff.keys.sort
       @line_ranges = merge_line_ranges(@line_ranges, diff)
+    end
+
+    def apply_exclusions!
+      @target_files = @target_files.reject { |path| excluded_path?(path) }
+      @line_ranges = @line_ranges.reject { |path, _| excluded_path?(path) }
     end
   end
 end

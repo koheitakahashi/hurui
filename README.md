@@ -10,7 +10,7 @@
 - **Statement-Level Mutant Schemata** — compiles mutations into compact `case $__hurui_m` switches so switching mutations takes nanoseconds (zero `eval`, zero method-cache churn), with last-statement deletion promotion and parse-time local-variable safety guards.
 - **Official `Example#run` In-Memory RSpec Replay** — loads spec files once, captures per-example line coverage & durations in a single pass (cooperating cleanly with `SimpleCov`), and executes covering examples via RSpec's official `Example#run` API (full compatibility with `rspec-rails`, `let`, `before`/`after`/`around`, `rspec-mocks`, `VCR`, `DatabaseCleaner`).
 - **Persistent Multi-Core Zygote Worker Pool** — forks persistent workers with Copy-on-Write memory sharing, adaptive micro-batch IPC, OS process-group timeouts (`SIGTERM -> SIGKILL`), `$__hurui_m = 0` self-healing state-contamination recovery, and fork-safe `ActiveRecord` worker DB isolation for **SQLite, PostgreSQL, and MySQL (`mysql2` / `trilogy`)** (plus `TEST_ENV_NUMBER` support).
-- **Full Core Feature Set & Reports** — `default` / `--light` profiles, `--since <git-ref>`, `file:15-30` line targeting, `--target`, `--spec` / `spec_mappings` / `--fallback-full-suite`, `--skip-sites`, `--incremental` cache, `--probe-first`, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` reporters.
+- **Full Core Feature Set & Reports** — `default` / `--light` profiles, `--since <git-ref>`, `file:15-30` line targeting, `--exclude`, `--target`, `--spec` / `spec_mappings` / `--fallback-full-suite`, `--skip-sites`, `--incremental` cache, `--probe-first`, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` / `github` reporters.
 - **First-Class Sorbet (`sorbet-runtime`) Support** — automatically preserves runtime `sig` wrappers during Schemata and fallback redefinitions, safely mutates `final!` / `sig(:final)` / `override` / `private sig` / singleton `sig` methods, skips `sig { abstract... }` stubs, and mutates only the value expression inside `T.let` / `T.cast` / `T.must` / `T.unsafe` / `T.assert_type!` (skipping `T.absurd`).
 
 ## Benchmarks
@@ -85,8 +85,11 @@ bundle exec hurui init
 # Run mutation testing on a file or directory
 bundle exec hurui run app/models/order.rb
 
-# PR diff mode: mutate only lines changed since origin/main
-bundle exec hurui run --since origin/main --format json
+# PR diff mode with GitHub Actions inline annotations
+bundle exec hurui run --since origin/main --format github
+
+# Exclude legacy/generated files & use a CI-specific config
+bundle exec hurui run app/models --exclude 'app/models/legacy/**' --config config/hurui.ci.yml
 
 # Line-range & method targeting
 bundle exec hurui run app/models/order.rb:15-40
@@ -126,12 +129,13 @@ Run `bundle exec hurui init` to create `.hurui.yml` (or place it at `config/huru
 
 ```yaml
 profile: default            # default | light
-format: text                # text | json | html
+format: text                # text | json | html | github
 min_score: 0.0              # 0.0..1.0; exit 1 if score is below threshold
 jobs: null                  # default: auto-detected CPU performance cores
 skip_uncovered: true        # mark uncovered lines without executing specs
 skip_heredoc_literals: false
 skip_sites: []              # logging, debug_output, error_messages, requires
+exclude: []                 # globs or directory prefixes to skip (e.g. app/models/legacy/**)
 probe_first: false          # run method-body raise probe to skip untested methods
 stop_on_kill: true          # stop on first failing example per mutation
 incremental: false          # cache per-method verdicts in .hurui/cache
@@ -149,14 +153,16 @@ spec_mappings:
 
 | Flag | Description |
 | --- | --- |
+| `-c, --config FILE` | Path to a custom YAML configuration file (default: `.hurui.yml` or `config/hurui.yml`) |
 | `-j, --jobs N` | Number of persistent Zygote workers (default: auto P-cores) |
 | `--profile default\|light` / `--light` | Operator profile (`default` is thorough; `--light` skips operand promotion, symbol-to-nil, and call-to-nil for faster low-noise runs) |
 | `--since REF` | Mutate only lines changed since Git `REF` (e.g. `origin/main`) |
+| `--exclude PATTERNS` | Exclude matching file globs or directory prefixes (comma-separated; repeatable) |
 | `--target EXPR` | Filter subjects (`Foo#bar`, `Foo.`, `Foo*`, `source:app/services/**`) |
 | `--spec FILES` / `--spec-dir DIR` / `--spec-pattern GLOB` | Explicit or filtered RSpec files |
 | `--fallback-full-suite` | Fall back to `spec/**/*_spec.rb` when spec auto-resolution finds no match |
 | `--skip-sites LIST` | Skip noisy mutation sites (`logging,debug_output,error_messages,requires`) |
-| `-f, --format text\|json\|html` / `--output FILE` | Report format and output destination |
+| `-f, --format text\|json\|html\|github` / `--output FILE` | Report format (`github` emits inline GitHub Actions annotations) and output destination |
 | `--min-score FLOAT` / `--fail-fast [N]` | CI quality gate and early-stop controls |
 | `--incremental` / `--probe-first` | Digest caching and untested-method short-circuiting |
 | `-t, --timeout SEC` / `--timeout-factor K` | Fixed or adaptive per-mutation process-group timeout |
