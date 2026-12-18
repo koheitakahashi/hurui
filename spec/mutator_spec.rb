@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+
+RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
+  let(:source) do
+    <<~RUBY
+      # frozen_string_literal: true
+
+      module Billing
+        class Invoice
+          sig { params(amount: Integer).returns(Symbol) }
+          def tier(amount, tax: 10)
+            logger.info("computing tier")
+            return :zero if amount <= 0
+
+            total = amount + (amount * tax) / 100
+            total >= 1000 ? :vip : :standard
+          end
+
+          def self.active?(flags)
+            flags.any? && !flags.empty?
+          end
+
+          # hurui:disable
+          def skipped_method
+            1 + 2
+          end
+
+          private
+
+          def secret_helper(list)
+            list.compact.uniq
+          end
+        end
+      end
+    RUBY
+  end
+
+  let(:index) { Hurui::SourceIndex.new(source) }
+  let(:subjects) { Hurui::SubjectExtractor.extract("lib/billing/invoice.rb", source, source_index: index) }
+
+  it "extracts namespaces, singleton methods, visibility, and skips disabled/Sorbet sig" do
+    names = subjects.map(&:name)
+    expect(names).to eq([
+      "Billing::Invoice#tier",
+      "Billing::Invoice.active?",
+      "Billing::Invoice#secret_helper"
+    ])
+    expect(subjects.find { |s| s.name == "Billing::Invoice#secret_helper" }.visibility).to eq(:private)
+    expect(subjects.find { |s| s.name == "Billing::Invoice.active?" }.singleton?).to be(true)
+  end
+
+  it "generates rich default mutations and extra strict mutations" do
+    tier = subjects.first
+    default_muts = Hurui::Mutator.generate(tier, source, source_index: index)
+    strict_muts = Hurui::Mutator.generate(tier, source, source_index: index, strict: true)
+
+    ops = default_muts.map(&:operator).uniq
+    expect(ops).to include(:comparison_operator, :arithmetic_operator, :ternary_branch, :return_value_nil, :default_arg_nil)
+    expect(strict_muts.length).to be > default_muts.length
+    expect(strict_muts.map(&:operator)).to include(:binary_operand_promotion, :symbol_literal)
+  end
+
+  it "respects --skip-sites logging and line_ranges" do
+    tier = subjects.first
+    all_muts = Hurui::Mutator.generate(tier, source, source_index: index)
+    no_log_muts = Hurui::Mutator.generate(tier, source, source_index: index, skip_sites: ["logging"])
+    expect(no_log_muts.length).to be < all_muts.length
+
+    line_only = Hurui::Mutator.generate(tier, source, source_index: index, line_ranges: [8..8])
+    expect(line_only).not_to be_empty
+    expect(line_only.all? { |m| m.line == 8 || m.end_line == 8 }).to be(true)
+  end
+
+  it "emits a method_body_raise probe mutation when probe_first is enabled" do
+    tier = subjects.first
+    muts = Hurui::Mutator.generate(tier, source, source_index: index, probe_first: true)
+    expect(muts.first.operator).to eq(:method_body_raise)
+  end
+end
