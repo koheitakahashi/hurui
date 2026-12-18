@@ -134,13 +134,15 @@ module Hurui
       %w[spec/rails_helper.rb spec/spec_helper.rb].find { |p| File.exist?(p) }
     end
 
-    def effective_timeout(baseline_sec = nil)
+    def effective_timeout(baseline_sec = nil, worker_count: 1)
       return @timeout if @timeout && @timeout > 0
 
-      return @timeout_floor unless baseline_sec && baseline_sec > 0
+      contention = worker_count > 1 ? (1.0 + (worker_count - 1) * 0.25) : 1.0
+      floor = [@timeout_floor * [contention, 2.0].min, @timeout_ceiling].min
+      return floor unless baseline_sec && baseline_sec > 0
 
-      computed = baseline_sec * @timeout_factor
-      computed.clamp(@timeout_floor, @timeout_ceiling)
+      computed = baseline_sec * @timeout_factor * contention
+      computed.clamp(floor, @timeout_ceiling)
     end
 
     def subject_matches_target?(subject)

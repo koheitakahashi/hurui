@@ -29,13 +29,15 @@ module Hurui
           "Total: %d | Killed: %d | Survived: %d | Uncovered: %d | Timeout: %d | Error: %d",
           report.total, report.killed, report.survived, report.uncovered, report.timeouts, report.errors
         )
+        mps = report.mutations_per_second
+        mps_str = mps >= 10.0 ? format("%.0f", mps) : format("%.2f", mps)
         lines << format(
-          "Duration: %.3fs (plan: %.3fs, base: %.3fs, exec: %.3fs) | %.0f mut/s",
+          "Duration: %.3fs (plan: %.3fs, base: %.3fs, exec: %.3fs) | %s mut/s",
           report.duration,
           report.phases[:planning].to_f,
           report.phases[:baseline].to_f,
           report.phases[:execution].to_f,
-          report.mutations_per_second
+          mps_str
         )
         lines << "Cached: #{report.cached_count} mutations (incremental)" if report.cached_count > 0
         lines << "Unresolved: #{report.unresolved} mutations (no matching spec)" if report.unresolved > 0

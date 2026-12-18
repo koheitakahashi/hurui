@@ -104,7 +104,9 @@ module Hurui
         return 2
       end
 
-      report = Runner.new(config: config, stderr: @stderr).call
+      report = with_clean_stdout_if_structured(config) do
+        Runner.new(config: config, stderr: @stderr).call
+      end
       output_text = build_reporter(config).render(report)
 
       if config.output
@@ -122,6 +124,21 @@ module Hurui
       when :json then Reporter::Json.new(config: config)
       when :html then Reporter::Html.new(config: config)
       else Reporter::Text.new(config: config)
+      end
+    end
+
+    # Prevents third-party loggers (e.g. Sidekiq, Rails, puts) from corrupting
+    # machine-readable JSON/HTML output written to stdout.
+    def with_clean_stdout_if_structured(config)
+      return yield unless !config.text? && config.output.nil? && @stdout == $stdout
+
+      saved = $stdout.dup
+      $stdout.reopen(File::NULL, "w")
+      begin
+        yield
+      ensure
+        $stdout.reopen(saved)
+        saved.close
       end
     end
 
