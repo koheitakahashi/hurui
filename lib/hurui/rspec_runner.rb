@@ -1,0 +1,453 @@
+# frozen_string_literal: true
+
+require "coverage"
+
+module Hurui
+  # Clean, Rails-compatible in-memory RSpec executor.
+  #
+  # Design principles:
+  #   - Loads resolved spec files ONCE (eliminates per-mutation RSpec::Core::Runner reload)
+  #   - Executes examples via RSpec's official `example.run(instance, reporter)` API so
+  #     rspec-rails, let/subject, before/after/around hooks, rspec-mocks, VCR, DatabaseCleaner,
+  #     and custom RSpec extensions all work with full fidelity.
+  #   - Collects baseline verdicts, per-example durations, and per-example line coverage in
+  #     a single pass (cooperating cleanly with SimpleCov when active), then suspends Coverage
+  #     during mutation replay.
+  #   - Uses killer-first + fastest-first ordering, stop-on-kill, survivor confirmation, and
+  #     `$__hurui_m = 0` self-healing state-contamination probes.
+  class RspecRunner
+    ExampleEntry = Struct.new(:index, :id, :example, :group, :spec_file, :has_context_hooks, keyword_init: true)
+
+    class NullReporter
+      def method_missing(_name, *_args, **_kwargs, &_block)
+        nil
+      end
+
+      def respond_to_missing?(_name, _include_private = false)
+        true
+      end
+    end
+
+    attr_reader :entries, :loaded_spec_files, :example_durations, :baseline_duration,
+                :baseline_failures, :line_coverage
+
+    def initialize(config)
+      @config = config
+      @null_reporter = NullReporter.new
+      @entries = []
+      @entries_by_spec = Hash.new { |h, k| h[k] = [] }
+      @entries_by_id = {}
+      @loaded_spec_files = []
+      @example_durations = []
+      @baseline_failures = []
+      @baseline_duration = 0.0
+      # { abs_source_path => { line_number => [example_indices] } }
+      @line_coverage = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
+      @coverage_available = false
+      @started_coverage = false
+      @kill_history = Hash.new { |h, k| h[k] = [] }
+      @group_context_active = {}
+    end
+
+    def load_specs(spec_files)
+      require "rspec/core"
+
+      preload = @config.effective_preload
+      if preload && File.exist?(preload)
+        require File.expand_path(preload)
+      end
+
+      # Reset RSpec world cleanly so only requested spec files are registered.
+      RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
+      RSpec.configuration.reporter = @null_reporter if RSpec.configuration.respond_to?(:reporter=)
+
+      unique_files = Array(spec_files).map { |f| File.expand_path(f) }.uniq.select { |f| File.exist?(f) }
+      unique_files.each { |f| load(f) }
+      @loaded_spec_files = unique_files
+
+      collect_examples!
+      @entries.length
+    end
+
+    # Runs every loaded example once to verify green baseline, measure per-example
+    # durations, and record per-example line coverage for all `target_files`.
+    def run_baseline(target_files:)
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      abs_targets = Array(target_files).map { |f| File.expand_path(f) }.uniq
+      start_coverage!
+
+      $__hurui_m = 0
+      @baseline_failures = []
+
+      grouped = @entries.group_by(&:group)
+      grouped.each do |group, group_entries|
+        with_context_hooks(group) do
+          group_entries.each do |entry|
+            before_cov = snapshot_coverage(abs_targets)
+            et0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            passed, exc = run_example_raw(entry)
+            dt = Process.clock_gettime(Process::CLOCK_MONOTONIC) - et0
+            @example_durations[entry.index] = dt
+
+            if passed
+              after_cov = snapshot_coverage(abs_targets)
+              record_coverage_diff(entry.index, abs_targets, before_cov, after_cov)
+            else
+              @baseline_failures << { id: entry.id, error: exc&.message || "failed" }
+            end
+          end
+        end
+      end
+
+      suspend_coverage!
+      @baseline_duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+      @baseline_failures.empty?
+    end
+
+    # Executes a single mutation inside the current process (assuming the mutation
+    # is already active via `$__hurui_m = id` or fallback `def` eval).
+    #
+    # Returns a compact Hash:
+    #   { status: :killed | :survived | :uncovered | :poisoned | :transient_error,
+    #     killing_test: String | nil,
+    #     examples_run: Integer,
+    #     duration: Float,
+    #     error_message: String | nil }
+    def run_mutation(mutation, spec_files:, schemata_active: true, probe_on_kill: true)
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      abs_specs = Array(spec_files).map { |f| File.expand_path(f) }
+      all_indices = abs_specs.flat_map { |sf| @entries_by_spec[sf] || [] }.uniq
+
+      if all_indices.empty?
+        return {
+          status: :unresolved,
+          killing_test: nil,
+          examples_run: 0,
+          duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+          error_message: "No RSpec examples found in resolved spec files"
+        }
+      end
+
+      covering = covering_examples_for(mutation, all_indices)
+
+      if covering.empty? && @coverage_available && @config.skip_uncovered?
+        return {
+          status: :uncovered,
+          killing_test: nil,
+          examples_run: 0,
+          duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+          error_message: nil
+        }
+      end
+
+      primary = covering.empty? ? all_indices : covering
+      ordered = order_candidates(primary, mutation.subject_name)
+      examples_run = 0
+
+      ordered.each do |idx|
+        entry = @entries[idx]
+        examples_run += 1
+        passed, exc = run_example_with_hooks(entry)
+        next if passed
+
+        if DbIsolation.transient_error?(exc)
+          return {
+            status: :transient_error,
+            killing_test: nil,
+            examples_run: examples_run,
+            duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+            error_message: "#{exc.class}: #{exc.message}"
+          }
+        end
+
+        # Verify with `$__hurui_m = 0` probe when Schemata is active to rule out state poisoning.
+        if probe_on_kill && schemata_active && !probe_clean?(entry)
+          return {
+            status: :poisoned,
+            killing_test: nil,
+            examples_run: examples_run,
+            duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+            error_message: "Worker state poisoned (probe failed on #{entry.id})"
+          }
+        end
+
+        record_killer(mutation.subject_name, idx)
+        if @config.stop_on_kill?
+          return {
+            status: :killed,
+            killing_test: entry.id,
+            examples_run: examples_run,
+            duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+            error_message: nil
+          }
+        end
+      end
+
+      # Confirmation pass on remaining non-covering examples when single-line proof does not apply.
+      if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering)
+        remaining = all_indices - covering
+        remaining.sort_by! { |i| @example_durations[i] || 0.0 }
+        remaining.each do |idx|
+          entry = @entries[idx]
+          examples_run += 1
+          passed, exc = run_example_with_hooks(entry)
+          next if passed
+
+          if DbIsolation.transient_error?(exc)
+            return {
+              status: :transient_error,
+              killing_test: nil,
+              examples_run: examples_run,
+              duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+              error_message: "#{exc.class}: #{exc.message}"
+            }
+          end
+
+          if probe_on_kill && schemata_active && !probe_clean?(entry)
+            return {
+              status: :poisoned,
+              killing_test: nil,
+              examples_run: examples_run,
+              duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+              error_message: "Worker state poisoned (probe failed on #{entry.id})"
+            }
+          end
+
+          record_killer(mutation.subject_name, idx)
+          return {
+            status: :killed,
+            killing_test: entry.id,
+            examples_run: examples_run,
+            duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+            error_message: nil
+          }
+        end
+      end
+
+      {
+        status: :survived,
+        killing_test: nil,
+        examples_run: examples_run,
+        duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+        error_message: nil
+      }
+    end
+
+    private
+
+    def collect_examples!
+      @entries.clear
+      @entries_by_spec.clear
+      @entries_by_id.clear
+
+      idx = 0
+      walk_groups = lambda do |group|
+        ctx_hooks = group_has_context_hooks?(group)
+        group.examples.each do |ex|
+          spec_file = File.expand_path(ex.metadata[:absolute_file_path] || ex.file_path)
+          entry = ExampleEntry.new(
+            index: idx,
+            id: ex.id,
+            example: ex,
+            group: group,
+            spec_file: spec_file,
+            has_context_hooks: ctx_hooks
+          )
+          @entries << entry
+          @entries_by_spec[spec_file] << idx
+          @entries_by_id[ex.id] = idx
+          idx += 1
+        end
+        group.children.each { |child| walk_groups.call(child) }
+      end
+
+      RSpec.world.example_groups.each { |g| walk_groups.call(g) }
+    end
+
+    def group_has_context_hooks?(group)
+      hooks = group.hooks
+      return false unless hooks
+
+      ancestors = group.parent_groups
+      ancestors.any? do |g|
+        h = g.hooks
+        next false unless h
+
+        before_hooks = h.send(:hooks_for, :before, :context) rescue []
+        after_hooks  = h.send(:hooks_for, :after, :context)  rescue []
+        !before_hooks.empty? || !after_hooks.empty?
+      end
+    rescue StandardError
+      true
+    end
+
+    def with_context_hooks(group)
+      instance = group.new
+      run_context_hooks(group, :before, instance)
+      yield
+    ensure
+      run_context_hooks(group, :after, instance)
+    end
+
+    def run_context_hooks(group, timing, instance)
+      return unless group_has_context_hooks?(group)
+
+      if timing == :before
+        group.parent_groups.reverse_each do |g|
+          g.hooks.run(:before, :context, instance)
+        end
+      else
+        group.parent_groups.each do |g|
+          g.hooks.run(:after, :context, instance)
+        end
+      end
+    rescue StandardError
+      nil
+    end
+
+    def run_example_with_hooks(entry)
+      if entry.has_context_hooks
+        result = nil
+        with_context_hooks(entry.group) do
+          result = run_example_raw(entry)
+        end
+        result
+      else
+        run_example_raw(entry)
+      end
+    end
+
+    def run_example_raw(entry)
+      ex = entry.example
+      reset_example!(ex)
+      instance = entry.group.new
+      passed = ex.run(instance, @null_reporter)
+      exc = ex.exception
+      [passed && exc.nil?, exc]
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      [false, e]
+    end
+
+    def reset_example!(ex)
+      ex.instance_variable_set(:@exception, nil)
+      ex.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
+      ex.metadata[:execution_result] = ex.execution_result
+      ex.instance_variable_set(:@example_group_instance, nil)
+    end
+
+    def probe_clean?(entry)
+      prev = $__hurui_m
+      $__hurui_m = 0
+      passed, = run_example_with_hooks(entry)
+      passed
+    ensure
+      $__hurui_m = prev
+    end
+
+    def covering_examples_for(mutation, allowed_indices)
+      return [] unless @coverage_available
+
+      abs_file = File.expand_path(mutation.file_path)
+      file_map = @line_coverage[abs_file]
+      return [] if file_map.empty?
+
+      allowed_set = allowed_indices.each_with_object({}) { |i, h| h[i] = true }
+      found = {}
+      (mutation.line..mutation.end_line).each do |ln|
+        idxs = file_map[ln]
+        next unless idxs
+
+        idxs.each { |i| found[i] = true if allowed_set[i] }
+      end
+      found.keys
+    end
+
+    def order_candidates(indices, subject_name)
+      recent_killers = @kill_history[subject_name]
+      if recent_killers.empty?
+        return indices.sort_by { |i| @example_durations[i] || 0.0 }
+      end
+
+      killer_rank = {}
+      recent_killers.each_with_index { |idx, pos| killer_rank[idx] = pos }
+
+      indices.sort_by do |i|
+        rank = killer_rank[i]
+        [rank ? 0 : 1, rank || 0, @example_durations[i] || 0.0]
+      end
+    end
+
+    def record_killer(subject_name, example_idx)
+      list = @kill_history[subject_name]
+      list.delete(example_idx)
+      list.unshift(example_idx)
+      list.pop if list.length > 5
+    end
+
+    # Single-line mutations with clean line coverage and no context-hooked spec groups
+    # cannot be killed by examples that never execute that line.
+    def needs_survivor_confirmation?(mutation, all_indices, covering)
+      return false if covering.length >= all_indices.length
+      return true unless @coverage_available
+      return true if mutation.line != mutation.end_line
+      return true if mutation.whole_body
+
+      # If any non-covering example uses before(:context), be conservative and confirm.
+      all_indices.any? { |i| @entries[i].has_context_hooks }
+    end
+
+    def start_coverage!
+      if Coverage.running?
+        @coverage_available = true
+        @started_coverage = false
+      else
+        Coverage.start(lines: true)
+        @coverage_available = true
+        @started_coverage = true
+      end
+    rescue StandardError
+      @coverage_available = false
+    end
+
+    def suspend_coverage!
+      return unless @started_coverage && Coverage.respond_to?(:suspend) && Coverage.running?
+
+      Coverage.suspend
+    rescue StandardError
+      nil
+    end
+
+    def snapshot_coverage(abs_targets)
+      return nil unless @coverage_available
+
+      raw = Coverage.peek_result
+      snap = {}
+      abs_targets.each do |path|
+        entry = raw[path]
+        lines = entry.is_a?(Hash) ? entry[:lines] : entry
+        snap[path] = lines ? lines.dup : nil
+      end
+      snap
+    rescue StandardError
+      nil
+    end
+
+    def record_coverage_diff(example_idx, abs_targets, before_snap, after_snap)
+      return unless before_snap && after_snap
+
+      abs_targets.each do |path|
+        after = after_snap[path]
+        next unless after
+
+        before = before_snap[path]
+        file_map = @line_coverage[path]
+        after.each_with_index do |count, i|
+          next if count.nil? || count <= 0
+
+          prev = before ? (before[i] || 0) : 0
+          file_map[i + 1] << example_idx if count > prev
+        end
+      end
+    end
+  end
+end
