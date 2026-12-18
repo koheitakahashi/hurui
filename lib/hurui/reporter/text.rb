@@ -17,14 +17,14 @@ module Hurui
           lines << "  #{report.baseline_error}"
           lines << ""
           lines << "Fix failing specs before running mutation testing (or pass --no-baseline)."
-          return lines.join("\n") + "\n"
+          return "#{lines.join("\n")}\n"
         end
 
         pct = format("%.2f%%", report.score * 100.0)
         status_label = report.passed?(min_score: @config.min_score) ? "PASS" : "FAIL"
 
         lines << "Hurui v#{Hurui::VERSION} — #{status_label} (score: #{pct})"
-        lines << "-" * 64
+        lines << ("-" * 64)
         lines << format(
           "Total: %d | Killed: %d | Survived: %d | Uncovered: %d | Timeout: %d | Error: %d",
           report.total, report.killed, report.survived, report.uncovered, report.timeouts, report.errors
@@ -69,7 +69,7 @@ module Hurui
           lines << format("Minimum score %.2f%% not met (actual: %.2f%%).", @config.min_score * 100.0, report.score * 100.0)
         end
 
-        lines.join("\n") + "\n"
+        "#{lines.join("\n")}\n"
       end
     end
   end

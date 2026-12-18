@@ -10,19 +10,19 @@ module Hurui
     COMPARISON_SWAPS = {
       :== => ["!="],
       :!= => ["=="],
-      :<  => ["<=", "=="],
+      :< => ["<=", "=="],
       :<= => ["<", "=="],
-      :>  => [">=", "=="],
+      :> => [">=", "=="],
       :>= => [">", "=="],
       :<=> => ["=="]
     }.freeze
 
     ARITHMETIC_SWAPS = {
-      :+  => ["-"],
-      :-  => ["+"],
-      :*  => ["/"],
-      :/  => ["*"],
-      :%  => ["/"],
+      :+ => ["-"],
+      :- => ["+"],
+      :* => ["/"],
+      :/ => ["*"],
+      :% => ["/"],
       :** => ["*"]
     }.freeze
 
@@ -34,19 +34,19 @@ module Hurui
     }.freeze
 
     METHOD_NAME_SWAPS = {
-      any?:    "all?",
-      all?:    "any?",
-      select:  "reject",
-      reject:  "select",
-      first:   "last",
-      last:    "first",
-      map:     "each",
-      min:     "max",
-      max:     "min",
-      detect:  "reject",
-      find:    "reject",
+      any?: "all?",
+      all?: "any?",
+      select: "reject",
+      reject: "select",
+      first: "last",
+      last: "first",
+      map: "each",
+      min: "max",
+      max: "min",
+      detect: "reject",
+      find: "reject",
       present?: "blank?",
-      blank?:  "present?"
+      blank?: "present?"
     }.freeze
 
     CHAIN_REMOVALS = %i[
@@ -110,7 +110,7 @@ module Hurui
       @line_ranges = line_ranges
       @id_counter = id_counter || [0]
       @strict = strict
-      @skip_sites = skip_sites.each_with_object({}) { |s, h| h[s.to_s] = true }
+      @skip_sites = skip_sites.to_h { |s| [s.to_s, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @def_start = subject.start_offset
@@ -312,7 +312,7 @@ module Hurui
         loc = node.location
         replacements = case val
                        when 0 then ["1"]
-                       when 1 then ["0", "2"]
+                       when 1 then %w[0 2]
                        else ["0", (val + 1).to_s, (val - 1).to_s]
                        end
         replacements.each do |r|

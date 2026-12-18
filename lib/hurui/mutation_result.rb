@@ -4,7 +4,7 @@ module Hurui
   # Outcome of executing a single mutation.
   MutationResult = Data.define(
     :mutation,
-    :status,        # :killed, :survived, :uncovered, :timeout, :error, :unresolved
+    :status, # :killed, :survived, :uncovered, :timeout, :error, :unresolved
     :duration,
     :killing_test,
     :examples_run,

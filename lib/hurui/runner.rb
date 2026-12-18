@@ -159,7 +159,7 @@ module Hurui
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       installed_ids = Schemata.install!(merged_plan)
 
-      mutations_by_id = all_mutations.each_with_object({}) { |m, h| h[m.id] = m }
+      mutations_by_id = all_mutations.to_h { |m| [m.id, m] }
       worker_count = [@config.jobs, all_mutations.length].min
       timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration, worker_count: worker_count)
 

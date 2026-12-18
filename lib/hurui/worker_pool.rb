@@ -80,15 +80,13 @@ module Hurui
           read_ios = busy_workers.map(&:from_worker)
           ready, = IO.select(read_ios, nil, nil, min_remaining)
 
-          if ready
-            ready.each do |io|
-              w = busy_workers.find { |wk| wk.from_worker == io }
-              next unless w
+          ready&.each do |io|
+            w = busy_workers.find { |wk| wk.from_worker == io }
+            next unless w
 
-              handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
-                survived_count += 1 if res.survived?
-                yield(res) if block_given?
-              end
+            handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
+              survived_count += 1 if res.survived?
+              yield(res) if block_given?
             end
           end
 
@@ -163,7 +161,7 @@ module Hurui
       batch.reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) }
     end
 
-    def handle_worker_reply(worker, queue, results_by_id, total_workers)
+    def handle_worker_reply(worker, queue, results_by_id, total_workers, &)
       reply = read_frame(worker.from_worker)
       batch = worker.current_batch
       worker.busy = false
@@ -172,7 +170,7 @@ module Hurui
       if reply.nil?
         # Unexpected worker crash (EOF / exit!)
         respawn_worker(worker, total_workers)
-        requeue_or_error(batch, queue, results_by_id, "Worker crashed unexpectedly") { |r| yield(r) }
+        requeue_or_error(batch, queue, results_by_id, "Worker crashed unexpectedly", &)
         return
       end
 
@@ -185,7 +183,7 @@ module Hurui
         mutation = @mutations_by_id[mut_id]
         status = raw[:status]
 
-        if status == :poisoned || status == :transient_error
+        if %i[poisoned transient_error].include?(status)
           needs_respawn = true
           if retries > 0
             queue.unshift([mut_id, retries - 1, true])
@@ -337,7 +335,7 @@ module Hurui
           raw = execute_one_in_worker(mut_id)
           batch_results << raw
           # Stop processing the rest of the batch immediately if worker state is poisoned.
-          break if raw[:status] == :poisoned || raw[:status] == :transient_error
+          break if %i[poisoned transient_error].include?(raw[:status])
         end
 
         write_frame(write_io, batch_results)
@@ -385,7 +383,7 @@ module Hurui
       rescue StandardError
         nil
       end
-      @workers.each { |w| close_worker(w, kill: false) }
+      @workers.each { |w| close_worker(w, kill: false) } # rubocop:disable Style/CombinableLoops
       @workers.clear
     end
 

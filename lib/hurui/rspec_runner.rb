@@ -19,7 +19,7 @@ module Hurui
     ExampleEntry = Struct.new(:index, :id, :example, :group, :spec_file, :has_context_hooks, keyword_init: true)
 
     class NullReporter
-      def method_missing(_name, *_args, **_kwargs, &_block)
+      def method_missing(_name, *_args, **_kwargs, &)
         nil
       end
 
@@ -477,7 +477,7 @@ module Hurui
       file_map = @line_coverage[abs_file]
       return [] if file_map.empty?
 
-      allowed_set = allowed_indices.each_with_object({}) { |i, h| h[i] = true }
+      allowed_set = allowed_indices.to_h { |i| [i, true] }
       found = {}
       (mutation.line..mutation.end_line).each do |ln|
         idxs = file_map[ln]
@@ -586,7 +586,7 @@ module Hurui
       abs_targets.each do |path|
         entry = raw[path] || raw_by_canonical[path]
         lines = entry.is_a?(Hash) ? entry[:lines] : entry
-        snap[path] = lines ? lines.dup : nil
+        snap[path] = lines&.dup
       end
       snap
     rescue StandardError

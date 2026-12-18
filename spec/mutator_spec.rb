@@ -43,10 +43,10 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
   it "extracts namespaces, singleton methods, visibility, and skips disabled/Sorbet sig" do
     names = subjects.map(&:name)
     expect(names).to eq([
-      "Billing::Invoice#tier",
-      "Billing::Invoice.active?",
-      "Billing::Invoice#secret_helper"
-    ])
+                          "Billing::Invoice#tier",
+                          "Billing::Invoice.active?",
+                          "Billing::Invoice#secret_helper"
+                        ])
     expect(subjects.find { |s| s.name == "Billing::Invoice#secret_helper" }.visibility).to eq(:private)
     expect(subjects.find { |s| s.name == "Billing::Invoice.active?" }.singleton?).to be(true)
   end

@@ -33,7 +33,7 @@ RSpec.describe Hurui::DbIsolation do
   end
 
   it "safely truncates long database names and extracts MySQL charset clauses" do
-    long = "a" * 80 + "_h_abcd1234_w2"
+    long = "#{"a" * 80}_h_abcd1234_w2"
     truncated = described_class.truncate_db_name(long, 63)
     expect(truncated.length).to eq(63)
     expect(truncated).to end_with("_h_abcd1234_w2")

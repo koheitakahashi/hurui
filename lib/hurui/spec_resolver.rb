@@ -31,7 +31,7 @@ module Hurui
     def expand_explicit_specs(entries)
       files = entries.flat_map do |entry|
         if File.directory?(entry)
-          Dir.glob(File.join(entry, "**", "*_spec.rb")).sort
+          Dir.glob(File.join(entry, "**", "*_spec.rb"))
         else
           [entry]
         end
@@ -62,7 +62,7 @@ module Hurui
 
       # 5. Full suite fallback (opt-in)
       if @config.fallback_to_full_suite?
-        all = apply_pattern(Dir.glob("spec/**/*_spec.rb").sort)
+        all = apply_pattern(Dir.glob("spec/**/*_spec.rb"))
         return all unless all.empty?
       end
 
@@ -111,7 +111,7 @@ module Hurui
           dir = "#{root}/#{v}"
           next unless File.directory?(dir)
 
-          files = apply_pattern(Dir.glob(File.join(dir, "**", "*_spec.rb")).sort)
+          files = apply_pattern(Dir.glob(File.join(dir, "**", "*_spec.rb")))
           return files unless files.empty?
         end
       end

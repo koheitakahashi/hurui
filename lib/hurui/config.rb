@@ -79,7 +79,7 @@ module Hurui
 
       @format = merged[:format].to_sym
       unless VALID_FORMATS.include?(@format)
-        raise Hurui::Error, "Invalid format '#{@format}'. Expected one of: #{VALID_FORMATS.join(', ')}"
+        raise Hurui::Error, "Invalid format '#{@format}'. Expected one of: #{VALID_FORMATS.join(", ")}"
       end
 
       @output = merged[:output]
@@ -88,7 +88,7 @@ module Hurui
 
       @profile = merged[:profile].to_sym
       unless VALID_PROFILES.include?(@profile)
-        raise Hurui::Error, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(', ')}"
+        raise Hurui::Error, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(", ")}"
       end
 
       @skip_uncovered = merged[:skip_uncovered] ? true : false
@@ -137,7 +137,7 @@ module Hurui
     def effective_timeout(baseline_sec = nil, worker_count: 1)
       return @timeout if @timeout && @timeout > 0
 
-      contention = worker_count > 1 ? (1.0 + (worker_count - 1) * 0.25) : 1.0
+      contention = worker_count > 1 ? (1.0 + ((worker_count - 1) * 0.25)) : 1.0
       floor = [@timeout_floor * [contention, 2.0].min, @timeout_ceiling].min
       return floor unless baseline_sec && baseline_sec > 0
 
@@ -198,7 +198,7 @@ module Hurui
         else
           path = normalize_path(str)
           if File.directory?(path)
-            Dir.glob(File.join(path, "**", "*.rb")).sort.each { |f| files << normalize_path(f) }
+            Dir.glob(File.join(path, "**", "*.rb")).each { |f| files << normalize_path(f) }
           else
             files << path
           end

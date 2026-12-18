@@ -122,7 +122,7 @@ module Hurui
       end
       openers << "class << self" if singleton
       closers = Array.new(openers.length, "end").join("; ")
-      wrapped = "#{openers.join('; ')}\n#{code}\n#{closers}"
+      wrapped = "#{openers.join("; ")}\n#{code}\n#{closers}"
       eval_line = [start_line - 1, 1].max
       Kernel.eval(wrapped, TOPLEVEL_BINDING, file_path, eval_line) # rubocop:disable Security/Eval
     rescue TypeError, NameError
@@ -131,7 +131,7 @@ module Hurui
 
     def initialize(source:, subjects:, mutations:)
       @source = source
-      @subjects_by_name = subjects.each_with_object({}) { |s, h| h[s.name] = s }
+      @subjects_by_name = subjects.to_h { |s| [s.name, s] }
       @mutations_by_subject = mutations.group_by(&:subject_name)
     end
 
@@ -239,7 +239,7 @@ module Hurui
         if stmt_idx
           st_s, st_e = stmts[stmt_idx]
           is_last = (stmt_idx + 1 == stmts.length) && stmts.length > 1
-          empties = (m.offset == st_s && m_end == st_e && m.replacement.strip.empty?)
+          empties = m.offset == st_s && m_end == st_e && m.replacement.strip.empty?
           if is_last && empties
             # Promote last-statement deletion to whole-body switch so Ruby return value
             # becomes the previous statement rather than `nil`.
@@ -256,7 +256,7 @@ module Hurui
 
       header = @source.byteslice(subject.start_offset, body_start - subject.start_offset)
       footer = @source.byteslice(body_end, subject.end_offset - body_end)
-      full_def = +"#{header}\n#{compiled_body}\n#{footer}"
+      full_def = "#{header}\n#{compiled_body}\n#{footer}"
 
       return nil unless Prism.parse_success?(full_def)
 
