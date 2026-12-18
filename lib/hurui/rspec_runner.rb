@@ -44,6 +44,8 @@ module Hurui
       @baseline_duration = 0.0
       # { abs_source_path => { line_number => [example_indices] } }
       @line_coverage = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
+      # { abs_source_path => { line_number => true } } for lines Ruby's Coverage instrumented (non-nil)
+      @instrumented_lines = Hash.new { |h, k| h[k] = {} }
       @coverage_available = false
       @started_coverage = false
       @kill_history = Hash.new { |h, k| h[k] = [] }
@@ -51,6 +53,10 @@ module Hurui
     end
 
     def load_specs(spec_files)
+      # Disable Bootsnap's ISeq compile cache before starting Coverage so Rails apps
+      # with `bootsnap/setup` do not raise `should not compile with coverage`.
+      ENV["DISABLE_BOOTSNAP_COMPILE_CACHE"] ||= "1"
+
       # Start Ruby Coverage BEFORE loading preload & spec files so target source files
       # are instrumented when required/autoloaded.
       start_coverage!
@@ -76,7 +82,94 @@ module Hurui
       @loaded_spec_files = unique_files
 
       collect_examples!
+      run_before_suite_hooks!
       @entries.length
+    end
+
+    # Runs baseline inside an isolated forked child process so C libraries with
+    # non-fork-safe background thread pools (e.g., libvips/GLib, concurrent-ruby,
+    # gRPC, Pdfium) and test side effects NEVER contaminate the Zygote parent before
+    # persistent workers are forked.
+    def run_baseline_isolated(target_files:)
+      DbIsolation.before_fork
+      r_io, w_io = IO.pipe
+      r_io.binmode
+      w_io.binmode
+
+      pid = Process.fork do
+        r_io.close
+        DbIsolation.after_fork(worker_index: 0, total_workers: 1)
+        ok = run_baseline(target_files: target_files)
+        plain_cov = {}
+        @line_coverage.each { |f, m| plain_cov[f] = {}.merge(m) }
+        plain_inst = {}
+        @instrumented_lines.each { |f, m| plain_inst[f] = {}.merge(m) }
+        payload = {
+          ok: ok,
+          baseline_duration: @baseline_duration,
+          baseline_failures: @baseline_failures,
+          example_durations: @example_durations,
+          line_coverage: plain_cov,
+          instrumented_lines: plain_inst,
+          coverage_available: @coverage_available
+        }
+        data = Marshal.dump(payload)
+        w_io.write([data.bytesize].pack("N"))
+        w_io.write(data)
+        w_io.flush
+        w_io.close
+        exit!(0)
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        payload = {
+          ok: false,
+          baseline_duration: 0.0,
+          baseline_failures: [{ id: "baseline", error: "#{e.class}: #{e.message}" }],
+          example_durations: [],
+          line_coverage: {},
+          instrumented_lines: {},
+          coverage_available: false
+        }
+        data = Marshal.dump(payload) rescue nil
+        if data
+          w_io.write([data.bytesize].pack("N")) rescue nil
+          w_io.write(data) rescue nil
+        end
+        w_io.close rescue nil
+        exit!(1)
+      end
+
+      w_io.close
+      header = r_io.read(4)
+      payload = if header && header.bytesize == 4
+                  len = header.unpack1("N")
+                  body = r_io.read(len)
+                  body && body.bytesize == len ? Marshal.load(body) : nil # rubocop:disable Security/MarshalLoad
+                end
+      r_io.close
+      Process.waitpid(pid) rescue nil
+      suspend_coverage!
+
+      unless payload
+        @baseline_failures = [{ id: "baseline", error: "Baseline child process exited unexpectedly" }]
+        return false
+      end
+
+      @baseline_duration = payload[:baseline_duration]
+      @baseline_failures = payload[:baseline_failures]
+      @example_durations = payload[:example_durations]
+      @coverage_available = payload[:coverage_available]
+
+      @line_coverage = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
+      payload[:line_coverage].each do |file, lines_map|
+        lines_map.each { |ln, idxs| @line_coverage[file][ln] = idxs }
+      end
+
+      @instrumented_lines = Hash.new { |h, k| h[k] = {} }
+      payload[:instrumented_lines].each do |file, inst_map|
+        @instrumented_lines[file] = inst_map
+      end
+
+      payload[:ok]
     end
 
     # Runs every loaded example once to verify green baseline, measure per-example
@@ -245,6 +338,20 @@ module Hurui
 
     private
 
+    def run_before_suite_hooks!
+      cfg = RSpec.configuration
+      return unless cfg.respond_to?(:run_suite_hooks, true)
+
+      before_hooks = cfg.instance_variable_get(:@before_suite_hooks)
+      return if before_hooks.nil? || before_hooks.empty?
+
+      prev_scope = RSpec.current_scope
+      RSpec.current_scope = :before_suite_hook
+      cfg.send(:run_suite_hooks, "a `before(:suite)` hook", before_hooks)
+    ensure
+      RSpec.current_scope = prev_scope || :suite
+    end
+
     def collect_examples!
       @entries.clear
       @entries_by_spec.clear
@@ -370,15 +477,34 @@ module Hurui
         idxs.each { |i| found[i] = true if allowed_set[i] }
       end
 
-      # Ruby's Coverage only increments a `def foo(x = 1)` header line at class load time,
-      # not on method invocation. For parameter mutations on the def header line, map to any
-      # example that executed a line inside the enclosing method body.
-      if found.empty? && (subj_range = @subject_line_ranges[mutation.subject_name]) && mutation.line == subj_range.begin
-        subj_range.each do |ln|
-          idxs = file_map[ln]
-          next unless idxs
+      # Ruby's Coverage only instruments certain lines (leaving `def` headers and continuation lines
+      # of multiline calls/hashes as `nil`). If none of the mutated lines were separately instrumented,
+      # inherit coverage from the nearest preceding instrumented line in the same subject (or the whole
+      # subject for `def` header parameter mutations).
+      if found.empty? && (subj_range = @subject_line_ranges[mutation.subject_name])
+        if mutation.line == subj_range.begin
+          # `def foo(x = 1)` header lines only increment at class load time, never on invocation.
+          subj_range.each do |ln|
+            idxs = file_map[ln]
+            next unless idxs
 
-          idxs.each { |i| found[i] = true if allowed_set[i] }
+            idxs.each { |i| found[i] = true if allowed_set[i] }
+          end
+        else
+          inst = @instrumented_lines[abs_file]
+          any_instrumented = (mutation.line..mutation.end_line).any? { |ln| inst[ln] }
+          unless any_instrumented
+            # Walk upward inside the subject to find the statement's instrumented start line.
+            ln = mutation.line - 1
+            while ln >= subj_range.begin
+              if inst[ln]
+                idxs = file_map[ln]
+                idxs&.each { |i| found[i] = true if allowed_set[i] }
+                break
+              end
+              ln -= 1
+            end
+          end
         end
       end
 
@@ -473,8 +599,12 @@ module Hurui
 
         before = before_snap[path]
         file_map = @line_coverage[path]
+        inst_map = @instrumented_lines[path]
         after.each_with_index do |count, i|
-          next if count.nil? || count <= 0
+          next if count.nil?
+
+          inst_map[i + 1] = true
+          next if count <= 0
 
           prev = before ? (before[i] || 0) : 0
           file_map[i + 1] << example_idx if count > prev

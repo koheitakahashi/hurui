@@ -134,7 +134,7 @@ module Hurui
       rspec_runner.load_specs(unique_specs)
 
       if @config.baseline?
-        baseline_ok = rspec_runner.run_baseline(target_files: active_files)
+        baseline_ok = rspec_runner.run_baseline_isolated(target_files: active_files)
         phases[:baseline] = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
 
         unless baseline_ok
@@ -160,7 +160,8 @@ module Hurui
       installed_ids = Schemata.install!(merged_plan)
 
       mutations_by_id = all_mutations.each_with_object({}) { |m, h| h[m.id] = m }
-      timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration)
+      worker_count = [@config.jobs, all_mutations.length].min
+      timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration, worker_count: worker_count)
 
       pool = WorkerPool.new(
         config: @config,
