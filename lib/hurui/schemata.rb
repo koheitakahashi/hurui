@@ -1,0 +1,305 @@
+# frozen_string_literal: true
+
+require "prism"
+
+module Hurui
+  # Statement-level Mutant Schemata compiler & installer.
+  # Compiles eligible mutations of each method into compact `case $__hurui_m` switches
+  # so switching between mutations costs a single global integer assignment (~10ns, zero eval).
+  #
+  # Preserves exact Ruby semantics via:
+  #   1. Last-statement deletion promotion (whole-body switch so return value is the prior stmt)
+  #   2. Parse-time local-variable resolution non-interference guard
+  #   3. Visibility preservation (`public` / `private` / `protected` / singleton methods)
+  #   4. Automatic fallback (`DefFallback`) for unsupported constructs (default args, rescue/ensure, etc.)
+  class Schemata
+    CompiledMethod = Data.define(:subject_name, :namespace, :method_name, :singleton, :visibility, :file_path, :start_line, :source, :mutation_ids)
+    DefFallback = Data.define(:mutation_id, :namespace, :method_name, :singleton, :visibility, :file_path, :start_line, :mutated_def, :original_def)
+
+    Plan = Data.define(:compiled_methods, :schemata_ids, :fallbacks) do
+      def schemata?(mutation_id)
+        schemata_ids.key?(mutation_id)
+      end
+
+      def fallback_for(mutation_id)
+        fallbacks[mutation_id]
+      end
+    end
+
+    def self.build(source:, subjects:, mutations:)
+      new(source: source, subjects: subjects, mutations: mutations).build
+    end
+
+    def self.install!(plan)
+      $__hurui_m = 0
+      installed_ids = {}
+
+      plan.compiled_methods.each do |cm|
+        target_mod = resolve_target_module(cm.namespace, cm.singleton)
+        next unless target_mod
+
+        begin
+          eval_def_in_module(target_mod, cm.source, cm.method_name, cm.visibility, cm.singleton, cm.file_path, cm.start_line)
+          cm.mutation_ids.each { |id| installed_ids[id] = true }
+        rescue StandardError
+          # If a class is dynamically constructed or frozen, mutations fall back cleanly.
+        end
+      end
+
+      installed_ids
+    end
+
+    def self.apply_fallback(fb)
+      target_mod = resolve_target_module(fb.namespace, fb.singleton)
+      return false unless target_mod
+
+      eval_def_in_module(target_mod, fb.mutated_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line)
+      true
+    end
+
+    def self.restore_fallback(fb)
+      target_mod = resolve_target_module(fb.namespace, fb.singleton)
+      return false unless target_mod
+
+      eval_def_in_module(target_mod, fb.original_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line)
+      true
+    end
+
+    def self.resolve_target_module(namespace, singleton)
+      mod = if namespace.nil? || namespace.empty?
+              Object
+            else
+              Object.const_get(namespace)
+            end
+      return nil unless mod.is_a?(Module)
+
+      singleton ? mod.singleton_class : mod
+    rescue NameError
+      nil
+    end
+
+    def self.eval_def_in_module(target_mod, def_source, method_name, visibility, singleton, file_path, start_line)
+      # For `def self.foo` evaluated inside `mod.singleton_class`, strip `self.` so it defines on the singleton class cleanly.
+      code = if singleton
+               def_source.sub(/\A(\s*def\s+)self\./, '\1')
+             else
+               def_source
+             end
+
+      prev_verbose = $VERBOSE
+      $VERBOSE = nil
+      begin
+        target_mod.module_eval(code, file_path, start_line)
+        if !singleton && (visibility == :private || visibility == :protected)
+          target_mod.send(visibility, method_name.to_sym)
+        end
+      ensure
+        $VERBOSE = prev_verbose
+      end
+    end
+
+    def initialize(source:, subjects:, mutations:)
+      @source = source
+      @subjects_by_name = subjects.each_with_object({}) { |s, h| h[s.name] = s }
+      @mutations_by_subject = mutations.group_by(&:subject_name)
+    end
+
+    def build
+      compiled_methods = []
+      schemata_ids = {}
+      fallbacks = {}
+
+      @mutations_by_subject.each do |subject_name, muts|
+        subject = @subjects_by_name[subject_name]
+        next unless subject
+
+        if schemata_eligible_subject?(subject)
+          inline_muts, fb_muts = partition_mutations(subject, muts)
+          compiled = compile_subject(subject, inline_muts) if inline_muts.any?
+
+          if compiled
+            compiled_methods << compiled
+            compiled.mutation_ids.each { |id| schemata_ids[id] = true }
+            fb_muts.each { |m| add_fallback(fallbacks, subject, m) }
+          else
+            # Syntax validation failed for compiled schemata -> fall back safely for all mutations.
+            muts.each { |m| add_fallback(fallbacks, subject, m) }
+          end
+        else
+          muts.each { |m| add_fallback(fallbacks, subject, m) }
+        end
+      end
+
+      Plan.new(
+        compiled_methods: compiled_methods,
+        schemata_ids: schemata_ids,
+        fallbacks: fallbacks
+      )
+    end
+
+    private
+
+    def schemata_eligible_subject?(subject)
+      !subject.empty_body? && !subject.endless? && !subject.has_rescue?
+    end
+
+    def partition_mutations(subject, muts)
+      inline = []
+      fb = []
+      b_start = subject.body_start_offset
+      b_end = subject.body_end_offset
+
+      muts.each do |m|
+        m_end = m.offset + m.length
+        if m.offset >= b_start && m_end <= b_end && local_var_safe?(subject, m)
+          inline << m
+        else
+          fb << m
+        end
+      end
+
+      [inline, fb]
+    end
+
+    # Ensures that keeping the original statement in an `else` branch will not alter
+    # parse-time local-variable resolution when the mutated branch removes a write.
+    def local_var_safe?(subject, mutation)
+      return true if subject.local_var_writes.empty?
+
+      m_start = mutation.offset
+      m_end = m_start + mutation.length
+
+      subject.local_var_writes.each do |var_name, write_spans|
+        overlaps_write = write_spans.any? { |ws, we| ws < m_end && m_start < we }
+        next unless overlaps_write
+
+        # Safe if another write to `var_name` exists strictly outside the edit span.
+        has_other_write = write_spans.any? { |ws, we| we <= m_start || ws >= m_end }
+        next if has_other_write
+
+        # Safe if no read of `var_name` exists outside the edit span.
+        reads = subject.local_var_reads[var_name]
+        next if reads.nil? || reads.empty?
+
+        read_outside = reads.any? { |rs, re| rs < m_start || re > m_end }
+        return false if read_outside
+      end
+
+      true
+    end
+
+    def compile_subject(subject, muts)
+      body_start = subject.body_start_offset
+      body_end = subject.body_end_offset
+      stmts = subject.statement_spans
+
+      by_stmt = Hash.new { |h, k| h[k] = [] }
+      whole_body = []
+
+      muts.each do |m|
+        if m.whole_body
+          whole_body << m
+          next
+        end
+
+        m_end = m.offset + m.length
+        stmt_idx = stmts.index { |s, e| m.offset >= s && m_end <= e }
+
+        if stmt_idx
+          st_s, st_e = stmts[stmt_idx]
+          is_last = (stmt_idx + 1 == stmts.length) && stmts.length > 1
+          empties = (m.offset == st_s && m_end == st_e && m.replacement.strip.empty?)
+          if is_last && empties
+            # Promote last-statement deletion to whole-body switch so Ruby return value
+            # becomes the previous statement rather than `nil`.
+            whole_body << m
+          else
+            by_stmt[stmt_idx] << m
+          end
+        else
+          whole_body << m
+        end
+      end
+
+      compiled_body = compile_body_source(body_start, body_end, stmts, by_stmt, whole_body)
+
+      header = @source.byteslice(subject.start_offset, body_start - subject.start_offset)
+      footer = @source.byteslice(body_end, subject.end_offset - body_end)
+      full_def = +"#{header}\n#{compiled_body}\n#{footer}"
+
+      return nil unless Prism.parse_success?(full_def)
+
+      CompiledMethod.new(
+        subject_name: subject.name,
+        namespace: subject.namespace,
+        method_name: subject.method_name,
+        singleton: subject.singleton?,
+        visibility: subject.visibility,
+        file_path: subject.file_path,
+        start_line: subject.start_line,
+        source: full_def,
+        mutation_ids: muts.map(&:id)
+      )
+    end
+
+    def compile_body_source(body_start, body_end, stmts, by_stmt, whole_body)
+      body = +""
+      cursor = body_start
+
+      by_stmt.keys.sort.each do |idx|
+        st_s, st_e = stmts[idx]
+        body << @source.byteslice(cursor, st_s - cursor)
+        body << "case $__hurui_m\n"
+        by_stmt[idx].each do |m|
+          body << "when #{m.id} then begin\n"
+          body << @source.byteslice(st_s, m.offset - st_s)
+          body << m.replacement
+          body << @source.byteslice(m.offset + m.length, st_e - (m.offset + m.length))
+          body << "\nend\n"
+        end
+        body << "else begin\n"
+        body << @source.byteslice(st_s, st_e - st_s)
+        body << "\nend\nend"
+        cursor = st_e
+      end
+      body << @source.byteslice(cursor, body_end - cursor)
+
+      return body if whole_body.empty?
+
+      wrapped = +"case $__hurui_m\n"
+      whole_body.each do |m|
+        wrapped << "when #{m.id} then begin\n"
+        wrapped << @source.byteslice(body_start, m.offset - body_start)
+        wrapped << m.replacement
+        wrapped << @source.byteslice(m.offset + m.length, body_end - (m.offset + m.length))
+        wrapped << "\nend\n"
+      end
+      wrapped << "else begin\n"
+      wrapped << body
+      wrapped << "\nend\nend"
+      wrapped
+    end
+
+    def add_fallback(fallbacks, subject, m)
+      def_start = subject.start_offset
+      orig_def = @source.byteslice(def_start, subject.end_offset - def_start)
+      rel_off = m.offset - def_start
+      mut_def = +""
+      mut_def << orig_def.byteslice(0, rel_off)
+      mut_def << m.replacement
+      mut_def << orig_def.byteslice(rel_off + m.length, orig_def.bytesize - rel_off - m.length)
+
+      fallbacks[m.id] = DefFallback.new(
+        mutation_id: m.id,
+        namespace: subject.namespace,
+        method_name: subject.method_name,
+        singleton: subject.singleton?,
+        visibility: subject.visibility,
+        file_path: subject.file_path,
+        start_line: subject.start_line,
+        mutated_def: mut_def,
+        original_def: orig_def
+      )
+    end
+  end
+end
