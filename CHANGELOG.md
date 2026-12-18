@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Pure-Ruby Mutation Testing Engine**: Zero native extensions; `prism` is the sole runtime dependency (Ruby `>= 3.3`).
 - **Prism AST Subject Extraction & Mutator**:
-  - `default` (high-signal) and `--strict` profiles.
+  - `default` (thorough) and `--light` (low-noise subset) profiles.
   - Line-range targeting (`file.rb:15-30`), `--since <git-ref>` PR diff mode, `--target` subject filtering, `--skip-sites`, `--skip-heredoc-literals`, `--probe-first`, and `# hurui:disable` inline annotations.
   - Full preservation of lexical `Module.nesting`, `public`/`private`/`protected`/`module_function` visibility, singleton methods, and `ActiveSupport::Concern` `class_methods`.
 - **Statement-Level Mutant Schemata**:

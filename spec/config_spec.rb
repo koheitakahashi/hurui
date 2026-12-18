@@ -19,7 +19,7 @@ RSpec.describe Hurui::Config do
   it "loads .hurui.yml and lets explicit false CLI options override config values" do
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, ".hurui.yml"), <<~YAML)
-        profile: strict
+        profile: light
         min_score: 0.85
         preload: spec/custom_helper.rb
         baseline: true
@@ -32,7 +32,7 @@ RSpec.describe Hurui::Config do
 
       Dir.chdir(dir) do
         cfg = described_class.new(preload: false, baseline: false)
-        expect(cfg.strict?).to be(true)
+        expect(cfg.light?).to be(true)
         expect(cfg.min_score).to eq(0.85)
         expect(cfg.effective_preload).to be_nil
         expect(cfg.baseline?).to be(false)

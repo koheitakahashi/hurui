@@ -70,7 +70,7 @@ module Hurui
             source_index: index,
             line_ranges: file_line_ranges,
             id_counter: id_counter,
-            strict: @config.strict?,
+            light: @config.light?,
             skip_sites: @config.skip_sites,
             skip_heredoc_literals: @config.skip_heredoc_literals?,
             probe_first: @config.probe_first?

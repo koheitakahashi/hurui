@@ -62,7 +62,7 @@ module Hurui
 
       File.write(path, <<~YAML)
         # Hurui mutation testing configuration
-        profile: default            # default | strict
+        profile: default            # default | light
         format: text                # text | json | html
         min_score: 0.0
         skip_uncovered: true
@@ -172,8 +172,8 @@ module Hurui
         o.on("--spec-pattern GLOB", "Filter resolved spec files by glob") { |v| opts_hash[:spec_pattern] = v }
         o.on("--fallback-full-suite", "Fall back to all spec/**/*_spec.rb when unresolved") { opts_hash[:fallback_to_full_suite] = true }
 
-        o.on("--profile NAME", "Operator profile: default, strict") { |v| opts_hash[:profile] = v.to_sym }
-        o.on("--strict", "Shortcut for --profile strict") { opts_hash[:profile] = :strict }
+        o.on("--profile NAME", "Operator profile: default, light") { |v| opts_hash[:profile] = v.to_sym }
+        o.on("--light", "Shortcut for --profile light (smaller, low-noise operator set)") { opts_hash[:profile] = :light }
         o.on("--skip-sites LIST", Array, "Skip noisy sites: logging,debug_output,error_messages,requires") { |v| opts_hash[:skip_sites] = v }
         o.on("--skip-heredoc-literals", "Skip string mutations inside heredocs") { opts_hash[:skip_heredoc_literals] = true }
         o.on("--[no-]skip-uncovered", "Skip uncovered lines without executing specs (default: on)") { |v| opts_hash[:skip_uncovered] = v }

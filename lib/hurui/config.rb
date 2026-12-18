@@ -7,7 +7,7 @@ module Hurui
   class Config
     CONFIG_FILES = %w[.hurui.yml config/hurui.yml].freeze
     VALID_FORMATS = %i[text json html].freeze
-    VALID_PROFILES = %i[default strict].freeze
+    VALID_PROFILES = %i[default light].freeze
     VALID_SKIP_SITES = %w[logging debug_output error_messages requires].freeze
 
     DEFAULTS = {
@@ -110,7 +110,8 @@ module Hurui
       freeze
     end
 
-    def strict? = @profile == :strict
+    def light? = @profile == :light
+    def strict? = !light?
     def skip_uncovered? = @skip_uncovered
     def skip_heredoc_literals? = @skip_heredoc_literals
     def probe_first? = @probe_first
