@@ -55,6 +55,7 @@ module Hurui
         @namespace_stack = []
         @visibility_stack = [:public]
         @singleton_depth = 0
+        @pending_abstract_sig = false
         @subjects = []
       end
 
@@ -82,8 +83,11 @@ module Hurui
       end
 
       def visit_call_node(node)
-        # Skip Sorbet `sig { ... }` blocks completely.
-        return if node.receiver.nil? && node.name == :sig && !node.block.nil?
+        # Skip Sorbet `sig { ... }` / `sig(:final) { ... }` / `T::Sig::WithoutRuntime.sig { ... }` blocks.
+        if node.name == :sig && !node.block.nil? && sorbet_sig_call?(node)
+          @pending_abstract_sig = abstract_sig_block?(node.block)
+          return
+        end
 
         if node.receiver.nil? && VISIBILITY_METHODS.include?(node.name)
           if node.arguments.nil?
@@ -104,6 +108,10 @@ module Hurui
       end
 
       def visit_def_node(node)
+        is_abstract = @pending_abstract_sig
+        @pending_abstract_sig = false
+        return if is_abstract
+
         start_line = node.location.start_line
         return if @disabled_lines[start_line]
         return if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
@@ -157,10 +165,22 @@ module Hurui
 
         @namespace_stack.push(name)
         @visibility_stack.push(:public)
+        @pending_abstract_sig = false
         yield
       ensure
+        @pending_abstract_sig = false
         @visibility_stack.pop
         @namespace_stack.pop
+      end
+
+      def sorbet_sig_call?(node)
+        return true if node.receiver.nil?
+
+        node.receiver.location.slice.end_with?("WithoutRuntime")
+      end
+
+      def abstract_sig_block?(block_node)
+        block_node.location.slice.match?(/\babstract\b/)
       end
 
       def extract_statements_node(body)

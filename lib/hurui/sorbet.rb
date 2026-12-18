@@ -1,0 +1,92 @@
+# frozen_string_literal: true
+
+module Hurui
+  # Transparent Sorbet (`sorbet-runtime`) compatibility layer for Mutant Schemata
+  # and fallback method redefinition.
+  #
+  # When `sorbet-runtime` is loaded in the target app:
+  #   1. Captures the existing `T::Private::Methods::Signature` (forcing lazy `sig`
+  #      blocks to resolve if the method has not been called yet).
+  #   2. Evaluates the Schemata or mutated `def` inside
+  #      `T::Private::DeclState.current.without_on_method_added`, safely bypassing
+  #      `final!`, `sig(:final)`, and `override` redefinition checks.
+  #   3. Re-wraps the newly defined method with Sorbet's own
+  #      `CallValidation.wrap_method_if_needed` and re-registers the signature so
+  #      runtime type checks and subsequent fallback/restore cycles stay 100% intact.
+  #
+  # When `sorbet-runtime` is not loaded, this module is a zero-overhead pass-through.
+  module Sorbet
+    module_function
+
+    def active?
+      defined?(::T::Private::Methods) && defined?(::T::Private::DeclState)
+    end
+
+    def redefine_method(target_mod, method_name, visibility, singleton, &define_block)
+      unless active?
+        define_block.call
+        apply_visibility(target_mod, method_name, visibility, singleton)
+        return
+      end
+
+      method_sym = method_name.to_sym
+      sig = fetch_signature(target_mod, method_sym)
+
+      T::Private::DeclState.current.without_on_method_added do
+        define_block.call
+        apply_visibility(target_mod, method_sym, visibility, singleton)
+      end
+
+      rewrap_signature(target_mod, method_sym, sig) if sig
+    end
+
+    def fetch_signature(target_mod, method_sym)
+      return nil unless target_mod.method_defined?(method_sym, false) ||
+                        target_mod.private_method_defined?(method_sym, false) ||
+                        target_mod.protected_method_defined?(method_sym, false)
+
+      unbound = target_mod.instance_method(method_sym)
+      T::Private::Methods.signature_for_method(unbound)
+    rescue StandardError
+      nil
+    end
+
+    def rewrap_signature(target_mod, method_sym, sig)
+      return if abstract_signature?(sig)
+
+      new_method = target_mod.instance_method(method_sym)
+
+      if T::Private::Methods.respond_to?(:unwrap_method, true)
+        T::Private::Methods.send(:unwrap_method, target_mod, sig, new_method)
+      elsif defined?(::T::Private::Methods::CallValidation)
+        wrapped = T::Private::Methods::CallValidation.wrap_method_if_needed(target_mod, sig, new_method)
+        register_signature(wrapped, sig)
+      end
+    rescue StandardError
+      nil
+    end
+
+    def abstract_signature?(sig)
+      defined?(::T::Private::Methods::Modes) && sig.mode == T::Private::Methods::Modes.abstract
+    rescue StandardError
+      false
+    end
+
+    def register_signature(method_obj, sig)
+      return unless T::Private::Methods.respond_to?(:method_to_key, true)
+
+      key = T::Private::Methods.send(:method_to_key, method_obj)
+      table = T::Private::Methods.instance_variable_get(:@signatures_by_method)
+      table[key] = sig if table.is_a?(Hash)
+    rescue StandardError
+      nil
+    end
+
+    def apply_visibility(target_mod, method_sym, visibility, singleton)
+      return if singleton
+      return unless visibility == :private || visibility == :protected
+
+      target_mod.send(visibility, method_sym.to_sym)
+    end
+  end
+end

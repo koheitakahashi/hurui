@@ -125,7 +125,12 @@ module Hurui
       active_files = all_mutations.map(&:file_path).uniq
       unique_specs = active_files.flat_map { |f| spec_files_by_source[f] || [] }.uniq
 
-      rspec_runner = RspecRunner.new(@config)
+      subject_line_ranges = {}
+      subjects_by_file.each_value do |list|
+        list.each { |s| subject_line_ranges[s.name] = s.line_range }
+      end
+
+      rspec_runner = RspecRunner.new(@config, subject_line_ranges: subject_line_ranges)
       rspec_runner.load_specs(unique_specs)
 
       if @config.baseline?
