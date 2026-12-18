@@ -17,20 +17,23 @@ module Hurui
     DISABLE_RE = /(?:hurui|evilution):disable(?::?\s+(.+))?/i
     ENABLE_RE = /(?:hurui|evilution):enable/i
 
+    SNAKE_CASE_IDENTIFIER_RE = /\A[a-z][a-z0-9]*(?:_[a-z0-9]+)+\z/
+
     ExtractionResult = Data.define(:subjects, :disabled_count)
 
-    def self.extract(file_path, source, source_index: nil)
-      new(file_path, source, source_index: source_index).extract
+    def self.extract(file_path, source, source_index: nil, logger: nil)
+      new(file_path, source, source_index: source_index, logger: logger).extract
     end
 
-    def self.extract_with_stats(file_path, source, source_index: nil)
-      new(file_path, source, source_index: source_index).extract_with_stats
+    def self.extract_with_stats(file_path, source, source_index: nil, logger: nil)
+      new(file_path, source, source_index: source_index, logger: logger).extract_with_stats
     end
 
-    def initialize(file_path, source, source_index: nil)
+    def initialize(file_path, source, source_index: nil, logger: nil)
       @file_path = file_path
       @source = source
       @source_index = source_index || SourceIndex.new(source)
+      @logger = logger
     end
 
     def extract
@@ -39,7 +42,12 @@ module Hurui
 
     def extract_with_stats
       parse_result = Prism.parse(@source)
-      return ExtractionResult.new(subjects: [], disabled_count: 0) unless parse_result.success?
+      unless parse_result.success?
+        first_error = parse_result.errors.first
+        detail = first_error ? " at line #{first_error.location.start_line}: #{first_error.message}" : ""
+        @logger&.warn("Syntax error in #{@file_path}#{detail}; skipping file.")
+        return ExtractionResult.new(subjects: [], disabled_count: 0)
+      end
 
       directives = parse_disable_directives(parse_result.comments)
       visitor = Visitor.new(@file_path, @source_index, directives)
@@ -55,8 +63,8 @@ module Hurui
         text = comment.slice
         line = comment.location.start_line
         if (match = DISABLE_RE.match(text))
-          ops = parse_operator_list(match[1])
-          directives[line] = { action: :disable, operators: ops, inline: inline_comment?(line) }
+          ops = parse_operator_list(match[1], line: line)
+          directives[line] = { action: :disable, operators: ops, inline: inline_comment?(line) } unless ops.nil?
         elsif ENABLE_RE.match?(text)
           directives[line] = { action: :enable }
         end
@@ -64,18 +72,49 @@ module Hurui
       directives
     end
 
-    def parse_operator_list(raw)
+    def parse_operator_list(raw, line:)
       return :all if raw.nil?
 
-      spec_part = raw.split(/\s+--\s+/, 2).first.to_s.strip
+      spec_part = raw.split(/(?:\A|\s+)--\s+/, 2).first.to_s.strip
       return :all if spec_part.empty?
 
       tokens = spec_part.split(/[,\s]+/).map(&:strip).reject(&:empty?)
       return :all if tokens.empty?
 
       known = Mutator.operator_names
-      ops = tokens.map(&:to_sym)
-      ops.all? { |op| known.include?(op) } ? ops : :all
+      valid_ops, unknown_tokens = tokens.partition { |tok| known.include?(tok.to_sym) }
+      return valid_ops.map(&:to_sym) if unknown_tokens.empty?
+
+      if operator_list_intent?(spec_part, valid_ops, unknown_tokens, known)
+        warn_unknown_disable_operators(unknown_tokens, known, line: line)
+        return valid_ops.empty? ? nil : valid_ops.map(&:to_sym)
+      end
+
+      :all
+    end
+
+    def operator_list_intent?(spec_part, valid_ops, unknown_tokens, known)
+      return true if spec_part.include?(",") || !valid_ops.empty?
+      return true if unknown_tokens.any? { |tok| SNAKE_CASE_IDENTIFIER_RE.match?(tok) }
+
+      unknown_tokens.any? { |tok| !suggest_operators(tok, known).empty? }
+    end
+
+    def warn_unknown_disable_operators(unknown_tokens, known, line:)
+      details = unknown_tokens.map do |tok|
+        suggestions = suggest_operators(tok, known)
+        suggestions.empty? ? "'#{tok}'" : "'#{tok}' (did you mean: #{suggestions.join(", ")}?)"
+      end
+      @logger&.warn(
+        "Unknown operator(s) in `# hurui:disable` at #{@file_path}:#{line}: #{details.join(", ")}. " \
+        "Use `-- reason` for disable reasons."
+      )
+    end
+
+    def suggest_operators(token, known)
+      return [] unless defined?(DidYouMean::SpellChecker)
+
+      DidYouMean::SpellChecker.new(dictionary: known.map(&:to_s)).correct(token).first(2)
     end
 
     def inline_comment?(line_num)
