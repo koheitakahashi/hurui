@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "English"
 require_relative "lib/hurui/version"
 
 Gem::Specification.new do |spec|
@@ -23,11 +24,25 @@ Gem::Specification.new do |spec|
     "source_code_uri" => spec.homepage,
     "bug_tracker_uri" => "#{spec.homepage}/issues",
     "changelog_uri" => "#{spec.homepage}/blob/main/CHANGELOG.md",
+    "documentation_uri" => "#{spec.homepage}#readme",
     "rubygems_mfa_required" => "true"
   }
 
-  spec.files = Dir.glob("{lib,exe}/**/*").select { |path| File.file?(path) } +
-               %w[LICENSE.txt README.md CHANGELOG.md].select { |path| File.file?(path) }
+  spec.files = begin
+    tracked = begin
+      IO.popen(%w[git ls-files -z], chdir: __dir__, err: File::NULL, &:read)
+    rescue Errno::ENOENT
+      nil
+    end
+    if tracked && $CHILD_STATUS&.success? && !tracked.empty?
+      tracked.split("\x0").select do |file|
+        file.start_with?("lib/", "exe/", "sig/") || %w[LICENSE.txt README.md CHANGELOG.md].include?(file)
+      end
+    else
+      Dir.glob("{lib,exe,sig}/**/*", base: __dir__).select { |file| File.file?(File.join(__dir__, file)) } +
+        %w[LICENSE.txt README.md CHANGELOG.md].select { |file| File.file?(File.join(__dir__, file)) }
+    end
+  end
   spec.bindir = "exe"
   spec.executables = ["hurui"]
   spec.require_paths = ["lib"]

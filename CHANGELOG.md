@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Automatic per-worker ActiveRecord database isolation for **SQLite** (with WAL checkpointing & Rails Engine / DummyApp support), **PostgreSQL**, and **MySQL (`mysql2` / `trilogy`)**.
 - **First-Class Sorbet (`sorbet-runtime`) Support**:
   - Transparently preserves `sig` runtime wrappers during Schemata and fallback redefinitions, safely bypasses `final!` / `sig(:final)` / `override` hooks, skips `sig { abstract... }`, and mutates only value expressions inside `T.let` / `T.cast` / `T.must` / `T.unsafe` / `T.assert_type!`.
+- **Public Ruby API, Rake Task & Extensibility**:
+  - `Hurui.run`, `Hurui.subjects`, `Hurui.operators`, `Hurui.register_reporter`, `Hurui::Reporter::Base`, `Hurui::Integration::Base`, `Hurui::RakeTask`, and RBS signatures (`sig/hurui.rbs`).
+  - Fine-grained `--enable-operators` / `--disable-operators`, custom operator registration, block/operator-scoped `# hurui:disable` (including across Sorbet `sig` blocks), and `private :foo` / `protected :foo` / `private_class_method :foo` visibility tracking.
 - **CLI, Incremental Cache & Reporters**:
-  - `hurui run`, `hurui subjects`, `hurui init`, `hurui version`.
-  - `--incremental` digest cache, `--min-score` CI gate, `--fail-fast`, `--suggest-tests`, `--exclude`, `-c` / `--config`, and `text` / `json` / `html` / `github` reporters.
+  - `hurui run`, `hurui subjects`, `hurui init [--force] [--output]`, `hurui cache clear`, `hurui version`, `hurui help`.
+  - Strict `.hurui.yml` validation, `--incremental` relative-offset digest cache, `--min-score` CI gate, `--fail-fast`, `--suggest-tests`, `--exclude`, `-c` / `--config`, ANSI color (`--[no-]color`, `NO_COLOR`), and `text` / `json` / `html` / `github` reporters.

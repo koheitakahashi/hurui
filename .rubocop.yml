@@ -28,32 +28,41 @@ Style/StringLiteralsInInterpolation:
 Style/Documentation:
   Enabled: false
 
-Metrics/AbcSize:
-  Enabled: false
-
-Metrics/CyclomaticComplexity:
-  Enabled: false
-
-Metrics/PerceivedComplexity:
-  Enabled: false
-
 Metrics/MethodLength:
-  Enabled: false
+  Max: 45
+  Exclude:
+    - "lib/hurui/reporter/html.rb"
+    - "lib/hurui/cli.rb"
 
 Metrics/ClassLength:
-  Enabled: false
+  Max: 350
 
 Metrics/ModuleLength:
-  Enabled: false
+  Max: 250
 
-Metrics/BlockLength:
-  Enabled: false
+Metrics/AbcSize:
+  Max: 55
+  Exclude:
+    - "lib/hurui/reporter/html.rb"
+    - "lib/hurui/cli.rb"
+
+Metrics/CyclomaticComplexity:
+  Max: 16
+
+Metrics/PerceivedComplexity:
+  Max: 18
 
 Metrics/ParameterLists:
-  Enabled: false
+  Max: 12
+  CountKeywordArgs: false
+
+Metrics/BlockLength:
+  Exclude:
+    - "spec/**/*.rb"
+    - "*.gemspec"
 
 Metrics/BlockNesting:
-  Max: 5
+  Max: 4
 
 Layout/LineLength:
   Max: 180
