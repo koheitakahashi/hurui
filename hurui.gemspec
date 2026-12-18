@@ -9,24 +9,25 @@ Gem::Specification.new do |spec|
   spec.email = ["426koohei@gmail.com"]
   spec.license = "MIT"
 
-  spec.summary = "Fast, Pure-Ruby mutation testing & low-ROI test sifter powered by Prism and Mutant Schemata"
+  spec.summary = "Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec), powered by Prism and Mutant Schemata"
   spec.description = <<~DESC.tr("\n", " ").strip
-    Hurui (ふるい = sieve) is a clean-slate, Pure-Ruby mutation testing and test-ROI auditing gem for Ruby & Rails.
-    It combines Prism AST mutation generation, statement-level Mutant Schemata (zero-eval switching),
-    official Example#run in-memory RSpec replay, persistent multi-core Zygote workers, and kill-matrix
-    redundancy auditing to sift strong tests from weak, redundant, or slow ones.
+    Hurui (ふるい = sieve) is a clean-slate, Pure-Ruby, zero-native-extension mutation testing gem for Ruby & Rails (RSpec).
+    It combines Prism AST mutation generation, statement-level Mutant Schemata (nanosecond mutation switching),
+    official Example#run in-memory RSpec replay, persistent multi-core Zygote workers with automatic SQLite/PostgreSQL/MySQL
+    worker database isolation, and first-class Sorbet (sorbet-runtime) compatibility.
   DESC
   spec.homepage = "https://github.com/koheitakahashi/hurui"
   spec.required_ruby_version = ">= 3.3.0"
 
   spec.metadata = {
-    "homepage_uri" => spec.homepage,
     "source_code_uri" => spec.homepage,
-    "bug_tracker_uri" => "#{spec.homepage}/issues"
+    "bug_tracker_uri" => "#{spec.homepage}/issues",
+    "changelog_uri" => "#{spec.homepage}/blob/main/CHANGELOG.md",
+    "rubygems_mfa_required" => "true"
   }
 
   spec.files = Dir.glob("{lib,exe}/**/*").select { |f| File.file?(f) } +
-               %w[LICENSE.txt README.md].select { |f| File.file?(f) }
+               %w[LICENSE.txt README.md CHANGELOG.md].select { |f| File.file?(f) }
   spec.bindir = "exe"
   spec.executables = ["hurui"]
   spec.require_paths = ["lib"]
