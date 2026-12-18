@@ -15,6 +15,7 @@ module Hurui
           version: Hurui::VERSION,
           baseline_failed: report.baseline_failed,
           baseline_error: report.baseline_error,
+          fail_fast_triggered: report.fail_fast_triggered?,
           passed: report.passed?(min_score: @config.min_score),
           summary: {
             total: report.total,
@@ -24,6 +25,7 @@ module Hurui
             timeouts: report.timeouts,
             errors: report.errors,
             unresolved: report.unresolved,
+            disabled: report.disabled_count,
             cached: report.cached_count,
             score: report.score.round(4),
             min_score: @config.min_score,
@@ -40,7 +42,8 @@ module Hurui
           survived: serialize_list(report.survived_results, report, include_suggestion: true),
           uncovered: serialize_list(report.uncovered_results, report, include_suggestion: true),
           timeouts: serialize_list(report.timeout_results, report),
-          errors: serialize_list(report.error_results, report)
+          errors: serialize_list(report.error_results, report),
+          unresolved: serialize_list(report.unresolved_results, report)
         }
 
         payload[:killed] = serialize_list(report.results.select(&:killed?), report) if @config.verbose?

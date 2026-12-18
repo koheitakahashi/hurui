@@ -33,8 +33,11 @@ module Hurui
       @workers = []
       @session_active = false
       @session_survived_count = 0
+      @fail_fast_triggered = false
       @db_plan = nil
     end
+
+    def fail_fast_triggered? = @fail_fast_triggered
 
     # Keeps a single persistent worker pool and isolated DB plan alive across multiple
     # `execute` calls (e.g. `--probe-first` probe wave followed by regular mutations).
@@ -49,6 +52,7 @@ module Hurui
       DbIsolation.before_fork
       @session_active = true
       @session_survived_count = 0
+      @fail_fast_triggered = false
 
       begin
         worker_count.times { |slot| @workers << spawn_worker(slot, worker_count) }
@@ -64,6 +68,7 @@ module Hurui
 
     def record_survived!(count = 1)
       @session_survived_count += count
+      @fail_fast_triggered = true if fail_fast_reached?
     end
 
     def fail_fast_reached?
@@ -78,7 +83,10 @@ module Hurui
 
       return with_session(max_workers: mutations.length) { execute(mutations, &block) } unless @session_active
 
-      return [] if fail_fast_reached?
+      if fail_fast_reached?
+        @fail_fast_triggered = true
+        return []
+      end
 
       worker_count = @workers.length
       max_batch = compute_max_batch_size(mutations.length, worker_count)
@@ -88,7 +96,9 @@ module Hurui
       results_by_id = {}
 
       until queue.empty? && @workers.none?(&:busy)
-        unless fail_fast_reached?
+        if fail_fast_reached?
+          @fail_fast_triggered = true
+        else
           @workers.each do |worker|
             break if queue.empty?
             next if worker.busy
@@ -115,7 +125,7 @@ module Hurui
           next unless worker
 
           handle_worker_reply(worker, queue, results_by_id, worker_count) do |res|
-            @session_survived_count += 1 if res.survived?
+            record_survived! if res.survived?
             yield(res) if block_given?
           end
         end
@@ -126,7 +136,7 @@ module Hurui
           next unless (now - worker.started_at) >= limit
 
           handle_worker_timeout(worker, queue, results_by_id, worker_count) do |res|
-            @session_survived_count += 1 if res.survived?
+            record_survived! if res.survived?
             yield(res) if block_given?
           end
         end

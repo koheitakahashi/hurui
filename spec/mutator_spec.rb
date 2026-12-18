@@ -110,5 +110,112 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
       mutated_src = mutation.apply_to(heredoc_src)
       expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{mutation.operator}: #{mutation.replacement.inspect}"
     end
+    expect(muts.any? { |mutation| mutation.operator == :string_literal }).to be(true)
+
+    skipped = Hurui::Mutator.generate(subj, heredoc_src, source_index: h_index, skip_heredoc_literals: true)
+    expect(skipped.none? { |mutation| mutation.operator == :string_literal }).to be(true)
+  end
+
+  it "handles disable directives above Sorbet sig, block disable/enable, operator disable, private :sym, and ::TopLevel" do
+    src = <<~RUBY
+      module Outer
+        class ::TopLevel
+          def root_method
+            1 + 2
+          end
+        end
+
+        class Demo
+          # hurui:disable
+          sig { params(x: Integer).returns(Integer) }
+          def skipped_with_sig(x)
+            x + 1
+          end
+
+          # hurui:disable comparison_operator
+          def partial_disable(x)
+            x >= 10 ? x + 1 : 0
+          end
+
+          # hurui:disable
+          def block_skipped_a
+            1 + 1
+          end
+
+          def block_skipped_b
+            2 + 2
+          end
+          # hurui:enable
+
+          def vis_priv
+            1
+          end
+          private :vis_priv
+
+          def self.vis_class_priv
+            2
+          end
+          private_class_method :vis_class_priv
+        end
+      end
+    RUBY
+
+    idx = Hurui::SourceIndex.new(src)
+    res = Hurui::SubjectExtractor.extract_with_stats("lib/demo.rb", src, source_index: idx)
+    expect(res.disabled_count).to eq(3)
+    expect(res.subjects.map(&:name)).to eq([
+                                             "TopLevel#root_method",
+                                             "Outer::Demo#partial_disable",
+                                             "Outer::Demo#vis_priv",
+                                             "Outer::Demo.vis_class_priv"
+                                           ])
+
+    expect(res.subjects.find { |subj| subj.method_name == "vis_priv" }.visibility).to eq(:private)
+    expect(res.subjects.find { |subj| subj.method_name == "vis_class_priv" }.visibility).to eq(:private)
+
+    partial = res.subjects.find { |subj| subj.method_name == "partial_disable" }
+    partial_muts = Hurui::Mutator.generate(partial, src, source_index: idx)
+    expect(partial_muts.map(&:operator)).not_to include(:comparison_operator)
+    expect(partial_muts.map(&:operator)).to include(:arithmetic_operator)
+  end
+
+  it "keeps standalone # hurui:disable scoped to one method even with block disable/enable, honors reason comments, and extracts private_class_method def self.foo" do
+    src = <<~RUBY
+      class Demo
+        # hurui:disable legacy workaround
+        def a
+          1 + 1
+        end
+
+        def b
+          2 + 2
+        end
+
+        # hurui:disable
+        def c
+          3 + 3
+        end
+        # hurui:enable
+
+        # hurui:disable
+        def d
+          4 + 4
+        end
+
+        def e
+          5 + 5
+        end
+
+        private_class_method def self.secret
+          6 + 6
+        end
+      end
+    RUBY
+
+    idx = Hurui::SourceIndex.new(src)
+    res = Hurui::SubjectExtractor.extract_with_stats("lib/demo.rb", src, source_index: idx)
+    expect(res.disabled_count).to eq(3)
+    expect(res.subjects.map(&:name)).to eq(%w[Demo#b Demo#e Demo.secret])
+    expect(res.subjects.find { |subj| subj.name == "Demo.secret" }.visibility).to eq(:private)
   end
 end

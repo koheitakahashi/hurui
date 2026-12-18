@@ -5,11 +5,26 @@ require "prism"
 module Hurui
   # Single-pass Prism AST visitor that extracts all method Subjects from a Ruby file,
   # skipping Sorbet `sig { ... }` blocks and `# hurui:disable` annotations.
+  #
+  # Supported disable annotations (also recognizes `evilution:disable` for migration):
+  #   - `# hurui:disable` on the `def` line or above it (even above a Sorbet `sig { ... }` block)
+  #   - `# hurui:disable comparison_operator, string_literal` (operator-scoped disable)
+  #   - `# hurui:disable` ... `# hurui:enable` block regions
+  #
+  # @api private
   class SubjectExtractor
     VISIBILITY_METHODS = %i[public private protected module_function].freeze
+    DISABLE_RE = /(?:hurui|evilution):disable(?::?\s+(.+))?/i
+    ENABLE_RE = /(?:hurui|evilution):enable/i
+
+    ExtractionResult = Data.define(:subjects, :disabled_count)
 
     def self.extract(file_path, source, source_index: nil)
       new(file_path, source, source_index: source_index).extract
+    end
+
+    def self.extract_with_stats(file_path, source, source_index: nil)
+      new(file_path, source, source_index: source_index).extract_with_stats
     end
 
     def initialize(file_path, source, source_index: nil)
@@ -19,56 +34,82 @@ module Hurui
     end
 
     def extract
-      parse_result = Prism.parse(@source)
-      return [] unless parse_result.success?
+      extract_with_stats.subjects
+    end
 
-      disabled_lines = collect_disabled_lines(parse_result.comments)
-      visitor = Visitor.new(@file_path, @source_index, disabled_lines)
+    def extract_with_stats
+      parse_result = Prism.parse(@source)
+      return ExtractionResult.new(subjects: [], disabled_count: 0) unless parse_result.success?
+
+      directives = parse_disable_directives(parse_result.comments)
+      visitor = Visitor.new(@file_path, @source_index, directives)
       parse_result.value.accept(visitor)
-      visitor.subjects
+      ExtractionResult.new(subjects: visitor.subjects, disabled_count: visitor.disabled_count)
     end
 
     private
 
-    # Supports `# hurui:disable` (and `# evilution:disable` for migration ease)
-    # inline on a `def` line or immediately above it.
-    def collect_disabled_lines(comments)
-      lines = {}
+    def parse_disable_directives(comments)
+      directives = {}
       comments.each do |comment|
         text = comment.slice
-        next unless text.include?("hurui:disable") || text.include?("evilution:disable")
-
         line = comment.location.start_line
-        lines[line] = true
-        lines[line + 1] = true
+        if (match = DISABLE_RE.match(text))
+          ops = parse_operator_list(match[1])
+          directives[line] = { action: :disable, operators: ops, inline: inline_comment?(line) }
+        elsif ENABLE_RE.match?(text)
+          directives[line] = { action: :enable }
+        end
       end
-      lines
+      directives
+    end
+
+    def parse_operator_list(raw)
+      return :all if raw.nil?
+
+      spec_part = raw.split(/\s+--\s+/, 2).first.to_s.strip
+      return :all if spec_part.empty?
+
+      tokens = spec_part.split(/[,\s]+/).map(&:strip).reject(&:empty?)
+      return :all if tokens.empty?
+
+      known = Mutator.operator_names
+      ops = tokens.map(&:to_sym)
+      ops.all? { |op| known.include?(op) } ? ops : :all
+    end
+
+    def inline_comment?(line_num)
+      line_text = @source.lines[line_num - 1].to_s
+      !line_text.lstrip.start_with?("#")
     end
 
     class Visitor < Prism::Visitor
-      attr_reader :subjects
+      attr_reader :subjects, :disabled_count
 
-      def initialize(file_path, source_index, disabled_lines)
+      def initialize(file_path, source_index, directives)
         super()
         @file_path = file_path
         @source_index = source_index
-        @disabled_lines = disabled_lines
+        @directives = directives
+        @disabled_regions = build_disabled_regions(directives)
         @namespace_stack = []
         @nesting_stack = []
         @visibility_stack = [:public]
         @singleton_depth = 0
         @pending_abstract_sig = false
+        @pending_disable_before_sig = nil
         @subjects = []
+        @disabled_count = 0
       end
 
       def visit_class_node(node)
-        name = constant_path_name(node.constant_path)
-        with_scope(:class, name) { super }
+        name, absolute = constant_path_info(node.constant_path)
+        with_scope(:class, name, absolute: absolute) { super }
       end
 
       def visit_module_node(node)
-        name = constant_path_name(node.constant_path)
-        with_scope(:module, name) { super }
+        name, absolute = constant_path_info(node.constant_path)
+        with_scope(:module, name, absolute: absolute) { super }
       end
 
       def visit_constant_write_node(node)
@@ -83,9 +124,9 @@ module Hurui
 
       def visit_constant_path_write_node(node)
         kind = dynamic_namespace_builder_kind(node.value)
-        name = constant_path_name(node.target)
+        name, absolute = constant_path_info(node.target)
         if kind && name
-          with_scope(kind, name) { visit(node.value.block) }
+          with_scope(kind, name, absolute: absolute) { visit(node.value.block) }
           return
         end
 
@@ -106,35 +147,9 @@ module Hurui
       end
 
       def visit_call_node(node)
-        if node.name == :sig && !node.block.nil? && sorbet_sig_call?(node)
-          @pending_abstract_sig = abstract_sig_block?(node.block)
-          return
-        end
-
-        if node.receiver.nil? && node.name == :class_methods && node.arguments.nil? && !node.block.nil? &&
-           @nesting_stack.last&.first == :module
-          with_scope(:module, "ClassMethods") { visit(node.block) }
-          return
-        end
-
-        if node.receiver.nil? && VISIBILITY_METHODS.include?(node.name)
-          if node.arguments.nil?
-            @visibility_stack[-1] = node.name
-            return
-          elsif node.arguments.arguments.length == 1 && node.arguments.arguments.first.is_a?(Prism::DefNode)
-            @visibility_stack.push(node.name)
-            begin
-              visit(node.arguments.arguments.first)
-            ensure
-              @visibility_stack.pop
-            end
-            return
-          elsif node.name == :module_function
-            mark_module_function_symbols(node.arguments.arguments)
-            return
-          end
-        end
-
+        return if handled_sorbet_sig?(node)
+        return if handled_concern_class_methods?(node)
+        return if handled_visibility_call?(node)
         return if dynamic_namespace_builder_kind(node)
 
         super
@@ -142,35 +157,91 @@ module Hurui
 
       def visit_def_node(node)
         is_abstract = @pending_abstract_sig
+        inherited_disable = @pending_disable_before_sig
         @pending_abstract_sig = false
+        @pending_disable_before_sig = nil
         return if is_abstract
 
         start_line = node.location.start_line
-        return if @disabled_lines[start_line]
+        disabled = effective_disable_for(start_line, inherited_disable)
+        if disabled == :all
+          @disabled_count += 1
+          return
+        end
+
         return if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
 
+        @subjects << build_subject(node, start_line, Array(disabled))
+      end
+
+      private
+
+      def handled_sorbet_sig?(node)
+        return false unless node.name == :sig && !node.block.nil? && sorbet_sig_call?(node)
+
+        @pending_abstract_sig = abstract_sig_block?(node.block)
+        @pending_disable_before_sig = direct_disable_for_line(node.location.start_line)
+        true
+      end
+
+      def handled_concern_class_methods?(node)
+        return false unless node.receiver.nil? && node.name == :class_methods &&
+                            node.arguments.nil? && !node.block.nil? &&
+                            @nesting_stack.last&.first == :module
+
+        with_scope(:module, "ClassMethods") { visit(node.block) }
+        true
+      end
+
+      def handled_visibility_call?(node)
+        return false unless node.receiver.nil?
+
+        if node.name == :private_class_method && node.arguments
+          args = node.arguments.arguments
+          if args.length == 1 && args.first.is_a?(Prism::DefNode)
+            before_count = @subjects.length
+            visit(args.first)
+            @subjects[before_count..].each { |subj| subj.update_visibility!(:private) }
+          else
+            update_existing_visibility(args, :private, singleton_only: true)
+          end
+          return true
+        end
+
+        return false unless VISIBILITY_METHODS.include?(node.name)
+
+        if node.arguments.nil?
+          @visibility_stack[-1] = node.name
+        elsif node.arguments.arguments.length == 1 && node.arguments.arguments.first.is_a?(Prism::DefNode)
+          visit_inline_visibility_def(node.name, node.arguments.arguments.first)
+        else
+          update_existing_visibility(node.arguments.arguments, node.name, singleton_only: @singleton_depth.positive?)
+        end
+        true
+      end
+
+      def visit_inline_visibility_def(vis, def_node)
+        @visibility_stack.push(vis)
+        begin
+          visit(def_node)
+        ensure
+          @visibility_stack.pop
+        end
+      end
+
+      def build_subject(node, start_line, disabled_operators)
         singleton = @singleton_depth.positive? || node.receiver.is_a?(Prism::SelfNode)
         visibility = node.receiver.is_a?(Prism::SelfNode) ? :public : @visibility_stack.last
         body = node.body
-
         has_rescue = body.is_a?(Prism::BeginNode) && (!body.rescue_clause.nil? || !body.ensure_clause.nil?)
         stmts_node = extract_statements_node(body)
-        stmt_spans = if stmts_node
-                       stmts_node.body.map { |stmt| [stmt.location.start_offset, stmt.location.end_offset] }
-                     else
-                       []
-                     end
-
-        body_start, body_end = if body
-                                 [body.location.start_offset, body.location.end_offset]
-                               else
-                                 [nil, nil]
-                               end
+        stmt_spans = stmts_node ? stmts_node.body.map { |stmt| [stmt.location.start_offset, stmt.location.end_offset] } : []
+        body_start, body_end = body ? [body.location.start_offset, body.location.end_offset] : [nil, nil]
 
         lv_collector = LocalVarCollector.new
         body&.accept(lv_collector)
 
-        @subjects << Subject.new(
+        Subject.new(
           file_path: @file_path,
           namespace: @namespace_stack.join("::"),
           lexical_nesting: @nesting_stack.dup,
@@ -188,25 +259,89 @@ module Hurui
           local_var_reads: lv_collector.reads,
           endless: !node.equal_loc.nil?,
           has_rescue: has_rescue,
+          disabled_operators: disabled_operators,
           node: node
         )
       end
 
-      private
+      def effective_disable_for(line, inherited_disable)
+        candidates = [
+          inherited_disable,
+          direct_disable_for_line(line),
+          region_disable_for_line(line)
+        ].compact
 
-      def with_scope(kind, name)
+        return nil if candidates.empty?
+        return :all if candidates.include?(:all)
+
+        candidates.flatten.uniq
+      end
+
+      def direct_disable_for_line(line)
+        inline = @directives[line]
+        return inline[:operators] if inline && inline[:action] == :disable
+
+        above = @directives[line - 1]
+        return above[:operators] if above && above[:action] == :disable && !above[:inline]
+
+        nil
+      end
+
+      # Pairs each `# hurui:enable` only with its nearest preceding unpaired non-inline
+      # `# hurui:disable`, leaving standalone `# hurui:disable` comments scoped to a single method.
+      def build_disabled_regions(directives)
+        regions = []
+        pending_disables = []
+
+        directives.keys.sort.each do |d_line|
+          directive = directives[d_line]
+          if directive[:action] == :disable && !directive[:inline]
+            pending_disables << [d_line, directive[:operators]]
+          elsif directive[:action] == :enable && !pending_disables.empty?
+            start_line, ops = pending_disables.pop
+            regions << [start_line..d_line, ops]
+            pending_disables.clear
+          end
+        end
+
+        regions
+      end
+
+      def region_disable_for_line(line)
+        matched = @disabled_regions.select { |range, _| range.cover?(line) }.map(&:last)
+        return nil if matched.empty?
+        return :all if matched.include?(:all)
+
+        matched.flatten.uniq
+      end
+
+      def with_scope(kind, name, absolute: false)
         return unless name
 
-        @namespace_stack.push(name)
-        @nesting_stack.push([kind, name])
+        prev_ns = @namespace_stack
+        prev_nest = @nesting_stack
+        if absolute
+          @namespace_stack = [name]
+          @nesting_stack = [[kind, "::#{name}"]]
+        else
+          @namespace_stack.push(name)
+          @nesting_stack.push([kind, name])
+        end
         @visibility_stack.push(:public)
         @pending_abstract_sig = false
+        @pending_disable_before_sig = nil
         yield
       ensure
         @pending_abstract_sig = false
+        @pending_disable_before_sig = nil
         @visibility_stack.pop
-        @nesting_stack.pop
-        @namespace_stack.pop
+        if absolute
+          @namespace_stack = prev_ns
+          @nesting_stack = prev_nest
+        else
+          @nesting_stack.pop
+          @namespace_stack.pop
+        end
       end
 
       def sorbet_sig_call?(node)
@@ -219,7 +354,7 @@ module Hurui
         block_node.location.slice.match?(/\babstract\b/)
       end
 
-      def mark_module_function_symbols(args)
+      def update_existing_visibility(args, visibility, singleton_only:)
         ns = @namespace_stack.join("::")
         names = args.filter_map do |arg|
           case arg
@@ -228,10 +363,11 @@ module Hurui
         end
         return if names.empty?
 
-        @subjects.each do |subject|
-          next unless !subject.singleton? && subject.namespace == ns && names.include?(subject.method_name)
+        @subjects.each do |subj|
+          next unless subj.namespace == ns && names.include?(subj.method_name)
+          next unless subj.singleton? == singleton_only
 
-          subject.instance_variable_set(:@visibility, :module_function)
+          subj.update_visibility!(visibility)
         end
       end
 
@@ -246,7 +382,7 @@ module Hurui
       def dynamic_namespace_builder_kind(node)
         return nil unless node.is_a?(Prism::CallNode) && !node.block.nil?
 
-        recv = constant_path_name(node.receiver)
+        recv, = constant_path_info(node.receiver)
         return nil unless recv
 
         case [recv, node.name]
@@ -257,15 +393,21 @@ module Hurui
         end
       end
 
-      def constant_path_name(node)
+      def constant_path_info(node)
         case node
         when Prism::ConstantReadNode
-          node.name.to_s
+          [node.name.to_s, false]
         when Prism::ConstantPathNode
-          parent = node.parent ? constant_path_name(node.parent) : ""
-          return nil if node.parent && parent.nil?
+          if node.parent.nil?
+            [node.name.to_s, true]
+          else
+            parent_name, parent_abs = constant_path_info(node.parent)
+            return [nil, false] if parent_name.nil?
 
-          parent.empty? ? node.name.to_s : "#{parent}::#{node.name}"
+            ["#{parent_name}::#{node.name}", parent_abs]
+          end
+        else
+          [nil, false]
         end
       end
     end
@@ -275,8 +417,8 @@ module Hurui
 
       def initialize
         super
-        @writes = Hash.new { |map, key| map[key] = [] }
-        @reads = Hash.new { |map, key| map[key] = [] }
+        @writes = Hash.new { |hash, key| hash[key] = [] }
+        @reads = Hash.new { |hash, key| hash[key] = [] }
       end
 
       def visit_local_variable_write_node(node)

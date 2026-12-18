@@ -417,11 +417,31 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
         "--format", "json", "--no-progress",
         chdir: dir
       )
-      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+      expect(status.exitstatus).to eq(1), "stderr: #{err}\nstdout: #{out}"
       data = JSON.parse(out)
+      expect(data["fail_fast_triggered"]).to be(true)
+      expect(data["passed"]).to be(false)
       expect(data.dig("summary", "errors")).to eq(0)
       expect(data.dig("summary", "survived")).to be >= 1
       expect(data.dig("summary", "killed")).to be <= 1
+    end
+  end
+
+  it "reports killed mutations accurately when --no-stop-on-kill is passed and creates nested --output directories" do
+    Dir.mktmpdir do |dir|
+      create_sample_project(dir)
+
+      nested_out = File.join(dir, "tmp/nested/reports/out.json")
+      _out, err, status = run_hurui(
+        "run", "lib/pricing.rb",
+        "--no-stop-on-kill", "-j", "1", "--format", "json", "--output", nested_out, "--no-progress",
+        chdir: dir
+      )
+      expect(status.exitstatus).to eq(0), "stderr: #{err}"
+      expect(File.exist?(nested_out)).to be(true)
+      data = JSON.parse(File.read(nested_out))
+      expect(data.dig("summary", "killed")).to be > 10
+      expect(data.dig("summary", "errors")).to eq(0)
     end
   end
 end

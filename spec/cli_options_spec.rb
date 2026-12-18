@@ -13,11 +13,20 @@ RSpec.describe Hurui::CLI do
     out2 = StringIO.new
     expect(described_class.new(["--version"], stdout: out2).run).to eq(0)
     expect(out2.string).to include("hurui #{Hurui::VERSION}")
+
+    out3 = StringIO.new
+    expect(described_class.new(["run", "--help"], stdout: out3).run).to eq(0)
+    expect(out3.string).to include("Usage: hurui")
   end
 
-  it "creates .hurui.yml on `init` and returns 1 if it already exists" do
+  it "creates .hurui.yml on `init`, handles `init --help` without creating a file, and returns 1 if it already exists" do
     Dir.mktmpdir do |dir|
       Dir.chdir(dir) do
+        out_help = StringIO.new
+        expect(described_class.new(["init", "--help"], stdout: out_help).run).to eq(0)
+        expect(out_help.string).to include("Usage: hurui init")
+        expect(File.exist?(".hurui.yml")).to be(false)
+
         out = StringIO.new
         err = StringIO.new
         expect(described_class.new(["init"], stdout: out, stderr: err).run).to eq(0)

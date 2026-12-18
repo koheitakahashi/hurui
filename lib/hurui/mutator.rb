@@ -92,6 +92,23 @@ module Hurui
       control_flow_removal: true
     }.freeze
 
+    OPERATOR_NAMES = %i[
+      method_body_raise method_body_nil statement_deletion
+      boolean_literal logical_operator boolean_operand_promotion
+      ternary_branch conditional_predicate conditional_removal case_when_nil
+      integer_literal float_literal string_literal symbol_literal
+      range_operator array_literal hash_literal
+      return_value_nil return_removal control_flow_removal
+      or_assign_to_assign compound_assignment default_arg_nil
+      rescue_body_raise ensure_removal negation_removal safe_navigation
+      comparison_operator arithmetic_operator binary_operand_promotion
+      method_swap bang_method chain_removal call_to_nil
+    ].freeze
+
+    def self.operator_names
+      OPERATOR_NAMES
+    end
+
     def self.generate(
       subject,
       source,
@@ -134,6 +151,7 @@ module Hurui
       @id_counter = id_counter || [0]
       @light = light
       @skip_sites = skip_sites.to_h { |site| [site.to_s, true] }
+      @disabled_operators = Array(subject.disabled_operators).to_h { |op| [op.to_sym, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @def_start = subject.start_offset
@@ -165,6 +183,7 @@ module Hurui
     end
 
     def emit(operator:, offset:, length:, replacement:, whole_body: false)
+      return if @disabled_operators.key?(operator.to_sym)
       return if offset < @def_start || (offset + length) > @subject.end_offset
       return if length == replacement.bytesize && @source.byteslice(offset, length) == replacement
 
@@ -357,9 +376,15 @@ module Hurui
 
       def visit_string_node(node)
         opening = node.opening_loc&.slice
-        return if opening.nil?
-        return if opening.start_with?("<<") && (@mutator.skip_heredoc_literals? || true)
-        return if node.unescaped.empty?
+        return if opening.nil? || node.unescaped.empty?
+
+        if opening.start_with?("<<")
+          return if @mutator.skip_heredoc_literals?
+
+          content_loc = node.content_loc
+          @mutator.emit(operator: :string_literal, offset: content_loc.start_offset, length: content_loc.length, replacement: "") if content_loc && !content_loc.slice.empty?
+          return
+        end
 
         loc = node.location
         @mutator.emit(operator: :string_literal, offset: loc.start_offset, length: loc.length, replacement: '""')

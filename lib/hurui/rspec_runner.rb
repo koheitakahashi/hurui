@@ -288,6 +288,7 @@ module Hurui
       primary = covering.empty? ? all_indices : covering
       ordered = order_candidates(primary, mutation.subject_name, mutation.line)
       examples_run = 0
+      first_killer = nil
 
       ordered.each do |idx|
         entry = @entries[idx]
@@ -316,15 +317,26 @@ module Hurui
         end
 
         record_killer(mutation.subject_name, mutation.line, idx)
-        if @config.stop_on_kill?
-          return {
-            status: :killed,
-            killing_test: entry.id,
-            examples_run: examples_run,
-            duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
-            error_message: nil
-          }
-        end
+        first_killer ||= entry.id
+        next unless @config.stop_on_kill?
+
+        return {
+          status: :killed,
+          killing_test: first_killer,
+          examples_run: examples_run,
+          duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+          error_message: nil
+        }
+      end
+
+      if first_killer
+        return {
+          status: :killed,
+          killing_test: first_killer,
+          examples_run: examples_run,
+          duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0,
+          error_message: nil
+        }
       end
 
       if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
