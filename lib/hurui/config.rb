@@ -14,6 +14,8 @@ module Hurui
   class Config
     include Coercion
 
+    OutputTarget = Data.define(:format, :output)
+
     CONFIG_FILES = ConfigLoader::DEFAULT_FILES
     VALID_FORMATS = Reporter::Registry::BUILTINS.keys.freeze
     VALID_PROFILES = %i[default light].freeze
@@ -38,6 +40,7 @@ module Hurui
       timeout_floor: 10.0,
       timeout_ceiling: 60.0,
       format: :text,
+      formats: nil,
       output: nil,
       min_score: 0.0,
       fail_fast: nil,
@@ -70,7 +73,7 @@ module Hurui
     attr_reader :root, :require, :target_files, :exclude, :git_exclude, :spec_files, :spec_mappings,
                 :spec_pattern, :since, :targets, :preload, :jobs, :timeout,
                 :timeout_factor, :timeout_floor, :timeout_ceiling,
-                :format, :output, :min_score, :fail_fast, :profile,
+                :format, :formats, :output, :min_score, :fail_fast, :profile,
                 :enable_operators, :disable_operators,
                 :skip_uncovered, :skip_heredoc_literals, :skip_sites,
                 :probe_first, :incremental, :cache_dir, :baseline,
@@ -120,6 +123,7 @@ module Hurui
                         val
                       end
       end
+      merged.delete(:formats) if cli_opts.key?(:format) && !cli_opts[:format].nil? && cli_opts[:formats].nil?
       merged
     end
 
@@ -159,6 +163,7 @@ module Hurui
         key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
         base[key] = val
       end
+      base[:formats] = nil if overrides.key?(:format) && !overrides.key?(:formats)
       self.class.new(**base)
     end
 
@@ -171,7 +176,7 @@ module Hurui
         spec_files: @spec_files, spec_mappings: @spec_mappings, spec_pattern: @spec_pattern,
         since: @since, targets: @targets, preload: @preload, jobs: @jobs, timeout: @timeout,
         timeout_factor: @timeout_factor, timeout_floor: @timeout_floor, timeout_ceiling: @timeout_ceiling,
-        format: @format, output: @output, min_score: @min_score, fail_fast: @fail_fast,
+        format: @format, formats: @formats, output: @output, min_score: @min_score, fail_fast: @fail_fast,
         profile: @profile, enable_operators: @enable_operators, disable_operators: @disable_operators,
         skip_uncovered: @skip_uncovered, skip_heredoc_literals: @skip_heredoc_literals,
         skip_sites: @skip_sites, probe_first: @probe_first, incremental: @incremental,
@@ -197,6 +202,16 @@ module Hurui
       )
     end
 
+    # Returns the list of {OutputTarget} destinations configured for reporting.
+    #
+    # @api public
+    def output_targets
+      return [OutputTarget.new(format: @format, output: @output)] if @formats.nil? || @formats.empty?
+      return [OutputTarget.new(format: @formats.first.format, output: @output)] if @formats.length == 1 && @formats.first.output.nil? && @output
+
+      @formats
+    end
+
     def target = @targets.first
     def light? = @profile == :light
     def strict? = !light?
@@ -209,7 +224,7 @@ module Hurui
     def fallback_to_full_suite? = @fallback_to_full_suite
     def copy_worker_databases? = @copy_worker_databases
     def suggest_tests? = @suggest_tests
-    def progress? = @progress && !@quiet && @format == :text
+    def progress? = @progress && !@quiet
     def include_killed? = @include_killed
     def verbose? = @include_killed
     def debug? = @debug
@@ -308,7 +323,8 @@ module Hurui
       @timeout_factor = parse_float(merged[:timeout_factor], key: :timeout_factor)
       @timeout_floor = parse_float(merged[:timeout_floor], key: :timeout_floor)
       @timeout_ceiling = parse_float(merged[:timeout_ceiling], key: :timeout_ceiling)
-      @format = parse_symbol(merged[:format], key: :format)
+      @formats = parse_formats(merged[:formats])
+      @format = @formats ? @formats.first.format : parse_symbol(merged[:format], key: :format)
       @output = merged[:output]&.to_s&.freeze
       @min_score = parse_float(merged[:min_score], key: :min_score)
       @fail_fast = merged[:fail_fast].nil? ? nil : parse_integer(merged[:fail_fast], key: :fail_fast)
@@ -359,7 +375,15 @@ module Hurui
     end
 
     def validate_enums!
-      raise ConfigurationError, "Invalid format '#{@format}'. Expected one of: #{Reporter::Registry.formats.join(", ")}" unless Reporter::Registry.registered?(@format)
+      if @output && @formats && (@formats.length > 1 || !@formats.first.output.nil?)
+        raise ConfigurationError, "Cannot combine --output with multiple formats or inline FMT:FILE output"
+      end
+
+      output_targets.each do |dest|
+        next if Reporter::Registry.registered?(dest.format)
+
+        raise ConfigurationError, "Invalid format '#{dest.format}'. Expected one of: #{Reporter::Registry.formats.join(", ")}"
+      end
       raise ConfigurationError, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(", ")}" unless VALID_PROFILES.include?(@profile)
 
       invalid_sites = @skip_sites - VALID_SKIP_SITES
@@ -389,24 +413,6 @@ module Hurui
       return if invalid.empty?
 
       raise ConfigurationError, "Unknown mutation operator(s): #{invalid.join(", ")}. Known operators: #{known.join(", ")}"
-    end
-
-    def match_single_target?(subject, expr)
-      if expr.start_with?("source:")
-        glob = expr.delete_prefix("source:")
-        File.fnmatch?(glob, subject.file_path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
-      elsif expr.end_with?("*")
-        prefix = expr.delete_suffix("*")
-        subject.name.start_with?(prefix) || subject.namespace.start_with?(prefix)
-      elsif expr.end_with?("#")
-        !subject.singleton? && subject.namespace == expr.delete_suffix("#")
-      elsif expr.end_with?(".")
-        subject.singleton? && subject.namespace == expr.delete_suffix(".")
-      elsif expr.include?("#") || expr.include?(".")
-        subject.name == expr
-      else
-        subject.namespace == expr || subject.name.start_with?("#{expr}#", "#{expr}.")
-      end
     end
 
     def resolve_jobs(value)

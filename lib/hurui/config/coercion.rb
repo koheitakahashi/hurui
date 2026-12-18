@@ -74,8 +74,54 @@ module Hurui
         end.freeze
       end
 
+      def parse_formats(raw)
+        return nil if raw.nil?
+
+        entries = Array(raw).map { |entry| parse_output_target(entry) }
+        entries.empty? ? nil : entries.freeze
+      end
+
+      def parse_output_target(entry)
+        return entry if entry.is_a?(Config::OutputTarget)
+
+        case entry
+        when Hash
+          fmt = parse_symbol(entry[:format] || entry["format"], key: :formats)
+          out = entry[:output] || entry["output"]
+          Config::OutputTarget.new(format: fmt, output: out&.to_s&.freeze)
+        when String, Symbol
+          parse_format_spec_string(entry.to_s)
+        else
+          raise ConfigurationError, "Invalid formats entry '#{entry.inspect}'"
+        end
+      end
+
+      def parse_format_spec_string(spec)
+        fmt_str, out_str = spec.split(":", 2)
+        fmt = parse_symbol(fmt_str, key: :formats)
+        out = out_str.nil? || out_str.empty? ? nil : out_str.freeze
+        Config::OutputTarget.new(format: fmt, output: out)
+      end
+
       def normalize_path(path)
         path.delete_prefix("./")
+      end
+
+      def match_single_target?(subject, expr)
+        if expr.start_with?("source:")
+          File.fnmatch?(expr.delete_prefix("source:"), subject.file_path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
+        elsif expr.end_with?("*")
+          prefix = expr.delete_suffix("*")
+          subject.name.start_with?(prefix) || subject.namespace.start_with?(prefix)
+        elsif expr.end_with?("#")
+          !subject.singleton? && subject.namespace == expr.delete_suffix("#")
+        elsif expr.end_with?(".")
+          subject.singleton? && subject.namespace == expr.delete_suffix(".")
+        elsif expr.include?("#") || expr.include?(".")
+          subject.name == expr
+        else
+          subject.namespace == expr || subject.name.start_with?("#{expr}#", "#{expr}.")
+        end
       end
     end
   end

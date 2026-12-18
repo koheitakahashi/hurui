@@ -39,6 +39,16 @@ RSpec.describe Hurui::Config do
     expect(derived.min_score).to eq(0.85)
     expect(derived.targets).to eq(["Foo#bar"])
     expect(derived.to_h[:min_score]).to eq(0.85)
+
+    multi = described_class.new(formats: ["text", "html:tmp/report.html"])
+    overridden = multi.with(format: :json)
+    expect(overridden.format).to eq(:json)
+    expect(overridden.formats).to be_nil
+
+    expect { described_class.new(formats: ["json:a.json"], output: "b.json") }
+      .to raise_error(Hurui::ConfigurationError, /Cannot combine --output/)
+    expect { described_class.new(formats: %w[text json], output: "out.txt") }
+      .to raise_error(Hurui::ConfigurationError, /Cannot combine --output/)
   end
 
   it "loads .hurui.yml via Config.load (including YAML anchors) and lets explicit false CLI options override config values" do

@@ -41,7 +41,7 @@ module Hurui
       protected
 
       def notable_results(report)
-        report.survived_results + report.uncovered_results + report.timeout_results + report.error_results
+        report.survived_results + report.uncovered_results + report.timeout_results + report.error_results + report.unresolved_results
       end
 
       def formatted_score(report)

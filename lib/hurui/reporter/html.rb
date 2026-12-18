@@ -21,7 +21,15 @@ module Hurui
         badge_class = passed ? "badge-pass" : "badge-fail"
         badge_text = passed ? "PASS" : "FAIL"
         actionable_count = report.total - report.killed
-        cards_html = report.results.map { |res| render_card(res, report) }.join("\n")
+        issues_count = report.timeouts + report.errors + report.unresolved
+        visible_results = @config.include_killed? ? report.results : notable_results(report)
+        cards_html = visible_results.map { |res| render_card(res, report) }.join("\n")
+        killed_button = @config.include_killed? ? %(<button class="btn" data-filter="killed">Killed (#{report.killed})</button>) : ""
+        killed_note = if !@config.include_killed? && report.killed.positive?
+                        %(<div class="meta">#{report.killed} killed mutation(s) omitted (pass <code>--include-killed</code> to embed them).</div>)
+                      else
+                        ""
+                      end
         banner_html = render_banner(report)
 
         <<~HTML
@@ -56,10 +64,12 @@ module Hurui
                 <button class="btn active" data-filter="actionable">Actionable (#{actionable_count})</button>
                 <button class="btn" data-filter="survived">Survived (#{report.survived})</button>
                 <button class="btn" data-filter="uncovered">Uncovered (#{report.uncovered})</button>
-                <button class="btn" data-filter="killed">Killed (#{report.killed})</button>
-                <button class="btn" data-filter="all">All (#{report.total})</button>
+                <button class="btn" data-filter="issues">Timeout / Err (#{issues_count})</button>
+                #{killed_button}
+                <button class="btn" data-filter="all">All (#{visible_results.length})</button>
                 <input class="search" type="search" placeholder="Filter by file, subject, operator...">
               </div>
+              #{killed_note}
 
               <main id="cards">
                 #{cards_html}
@@ -213,7 +223,9 @@ module Hurui
               const st = c.dataset.status;
               const matchStatus =
                 activeFilter === 'all' ||
-                (activeFilter === 'actionable' ? st !== 'killed' : st === activeFilter);
+                (activeFilter === 'actionable' ? st !== 'killed' :
+                 activeFilter === 'issues' ? (st === 'timeout' || st === 'error' || st === 'unresolved') :
+                 st === activeFilter);
               const matchQuery = !q || c.dataset.search.includes(q);
               c.style.display = (matchStatus && matchQuery) ? '' : 'none';
             });

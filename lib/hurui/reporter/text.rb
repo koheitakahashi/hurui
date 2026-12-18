@@ -12,6 +12,7 @@ module Hurui
 
         lines = build_header_lines(report, use_color)
         append_findings(lines, report, use_color)
+        append_killed(lines, report, use_color) if @config.include_killed?
         append_failure_footer(lines, report, use_color)
         "#{lines.join("\n")}\n"
       end
@@ -78,11 +79,25 @@ module Hurui
           diff.each_line(chomp: true) { |dl| lines << "    #{format_diff_line(dl, use_color)}" }
         end
 
-        lines << "    Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
+        lines << "    Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout? || res.unresolved?)
 
         if (suggestion = suggestion_for(res))
           lines << "    Suggestion:"
           suggestion.each_line(chomp: true) { |sl| lines << "      #{sl}" }
+        end
+      end
+
+      def append_killed(lines, report, use_color)
+        killed = report.killed_results
+        return if killed.empty?
+
+        lines << ""
+        lines << "Killed (#{killed.length}):"
+        killed.each do |res|
+          mutation = res.mutation
+          tag = colorize("[KILLED]", :bold, :green, enabled: use_color)
+          killer = res.killing_test ? " by #{res.killing_test}" : ""
+          lines << "  #{tag} #{mutation.subject_name} (#{mutation.operator}) at #{mutation.location}#{killer}"
         end
       end
 
