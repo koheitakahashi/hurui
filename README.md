@@ -9,6 +9,7 @@
 - **Official `Example#run` In-Memory RSpec Replay** — loads spec files once, captures per-example line coverage & durations in a single pass (cooperating cleanly with `SimpleCov`), and executes covering examples via RSpec's official `Example#run` API (full compatibility with `rspec-rails`, `let`, `before`/`after`/`around`, `rspec-mocks`, `VCR`, `DatabaseCleaner`).
 - **Persistent Multi-Core Zygote Worker Pool** — forks persistent workers with Copy-on-Write memory sharing, adaptive micro-batch IPC, OS process-group timeouts (`SIGTERM -> SIGKILL`), `$__hurui_m = 0` self-healing state-contamination recovery, and fork-safe `ActiveRecord` worker DB isolation for **SQLite, PostgreSQL, and MySQL (`mysql2` / `trilogy`)** (plus `TEST_ENV_NUMBER` support).
 - **Full Core Feature Set & Reports** — `default` / `--strict` profiles, `--since <git-ref>`, `file:15-30` line targeting, `--target`, `--spec` / `spec_mappings` / `--fallback-full-suite`, `--skip-sites`, `--incremental` cache, `--probe-first`, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` reporters.
+- **First-Class Sorbet (`sorbet-runtime`) Support** — automatically preserves runtime `sig` wrappers during Schemata and fallback redefinitions, safely mutates `final!` / `sig(:final)` / `override` / `private sig` / singleton `sig` methods, skips `sig { abstract... }` stubs, and mutates only the value expression inside `T.let` / `T.cast` / `T.must` / `T.unsafe` / `T.assert_type!` (skipping `T.absurd`).
 
 ## Installation
 
