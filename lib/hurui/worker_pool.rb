@@ -118,6 +118,12 @@ module Hurui
     def compute_batch_size(total_mutations, worker_count)
       return 1 if @config.fail_fast
 
+      # For heavy Rails/DB/IO specs (>= 50ms/example), keep batch_size = 1 for optimal load balance.
+      durs = @rspec_runner.example_durations.compact
+      if !durs.empty? && (durs.sum / durs.length) >= 0.05
+        return 1
+      end
+
       per_worker = total_mutations.to_f / [worker_count, 1].max
       if per_worker >= 64
         8
@@ -280,6 +286,10 @@ module Hurui
         p_read.close
         p_write.close
         Process.setpgrp
+        unless @config.verbose?
+          $stdout.reopen(File::NULL, "w")
+          $stderr.reopen(File::NULL, "w")
+        end
         DbIsolation.after_fork(
           worker_index: slot,
           total_workers: total_workers,

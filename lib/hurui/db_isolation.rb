@@ -114,6 +114,9 @@ module Hurui
     end
 
     # Re-establish clean connections inside a forked worker process.
+    # Because `before_fork` already disconnected every socket cleanly, pools on the
+    # same DB reconnect lazily on first query; workers assigned a cloned DB replace
+    # the connection config explicitly via `establish_connection`.
     def after_fork(worker_index:, total_workers:, plan: nil)
       return unless active_record_loaded?
 
@@ -121,14 +124,8 @@ module Hurui
         ENV["TEST_ENV_NUMBER"] = worker_index == 0 ? "" : (worker_index + 1).to_s
       end
 
-      discard_inherited_pools
-
       slot_cfg = plan&.slot_configs&.[](worker_index)
-      if slot_cfg
-        ::ActiveRecord::Base.establish_connection(slot_cfg)
-      else
-        ::ActiveRecord::Base.establish_connection
-      end
+      ::ActiveRecord::Base.establish_connection(slot_cfg) if slot_cfg
     rescue StandardError
       nil
     end
