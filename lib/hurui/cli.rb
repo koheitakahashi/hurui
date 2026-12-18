@@ -29,6 +29,7 @@ module Hurui
       @stdout = stdout
       @stderr = stderr
       @stdin = stdin
+      @debug_requested = @argv.include?("--debug")
     end
 
     def run
@@ -37,8 +38,13 @@ module Hurui
     rescue Interrupt
       @stderr.puts "\nhurui: interrupted."
       130
-    rescue OptionParser::ParseError, Hurui::Error, SystemCallError => error
+    rescue OptionParser::ParseError, Hurui::Error => error
       @stderr.puts "hurui: #{error.message}"
+      @stderr.puts error.backtrace.join("\n") if @debug_requested && error.backtrace
+      2
+    rescue SystemCallError => error
+      @stderr.puts "hurui: I/O error: #{error.message}"
+      @stderr.puts error.backtrace.join("\n") if @debug_requested && error.backtrace
       2
     end
 
@@ -144,7 +150,7 @@ module Hurui
         return 0
       end
 
-      config = Config.new(**cache_opts)
+      config = Config.load(**cache_opts)
       removed = Cache.new(dir: config.cache_dir, config: config).clear!
       @stdout.puts "Cleared #{removed} cached file(s) from #{config.cache_dir}"
       0
@@ -239,7 +245,7 @@ module Hurui
       read_stdin_files(files) if flags[:read_stdin]
       apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops)
       targets_specified = !files.empty? || !opts_hash[:since].nil?
-      [Config.new(**opts_hash), targets_specified]
+      [Config.load(**opts_hash), targets_specified]
     end
 
     def handle_early_exit(kind, parser)
@@ -263,7 +269,7 @@ module Hurui
       opts_hash[:spec_files] = spec_files unless spec_files.empty?
       opts_hash[:exclude] = exclude_patterns unless exclude_patterns.empty?
       opts_hash[:skip_sites] = skip_sites unless skip_sites.empty?
-      opts_hash[:target] = targets unless targets.empty?
+      opts_hash[:targets] = targets unless targets.empty?
       opts_hash[:enable_operators] = enable_ops unless enable_ops.empty?
       opts_hash[:disable_operators] = disable_ops unless disable_ops.empty?
     end
@@ -294,6 +300,8 @@ module Hurui
       opts.on("--preload FILE", "Preload helper before forking (auto-detects rails_helper/spec_helper)") { |val| opts_hash[:preload] = val }
       opts.on("--no-preload", "Disable preload") { opts_hash[:preload] = false }
       opts.on("--[no-]copy-worker-databases", "Give each worker an isolated DB clone (SQLite/PostgreSQL/MySQL; default: on)") { |val| opts_hash[:copy_worker_databases] = val }
+      opts.on("--pg-maintenance-db NAME", "PostgreSQL maintenance database for cloning/dropping (default: postgres)") { |val| opts_hash[:pg_maintenance_db] = val }
+      opts.on("--sqlite-tmp-dir DIR", "Directory for cloned SQLite worker database files") { |val| opts_hash[:sqlite_tmp_dir] = val }
       opts.on("--[no-]baseline", "Run baseline check before mutating (default: on)") { |val| opts_hash[:baseline] = val }
       opts.on("--[no-]stop-on-kill", "Stop testing a mutation on first failing example (default: on)") { |val| opts_hash[:stop_on_kill] = val }
       opts.on("--[no-]incremental", "Cache per-method verdicts under cache_dir") { |val| opts_hash[:incremental] = val }
@@ -302,6 +310,7 @@ module Hurui
 
     def register_targeting_options(opts, opts_hash, spec_files, exclude_patterns, targets)
       opts.on("--since REF", "Mutate only lines changed since Git REF (e.g. origin/main)") { |val| opts_hash[:since] = val }
+      opts.on("--git-exclude PREFIXES", Array, "Path prefixes excluded during --since Git diff (comma-separated)") { |val| opts_hash[:git_exclude] = val }
       opts.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |val| exclude_patterns.concat(val) }
       opts.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob; repeatable)") { |val| targets << val }
       opts.on("--spec FILES", Array, "Explicit RSpec files (comma-separated; repeatable)") { |val| spec_files.concat(val) }

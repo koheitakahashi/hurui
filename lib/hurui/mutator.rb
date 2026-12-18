@@ -85,7 +85,7 @@ module Hurui
       @line_ranges = line_ranges
       @id_counter = id_counter || [0]
       @light = light
-      @skip_sites = skip_sites.to_h { |site| [site.to_s, true] }
+      @skip_sites = skip_sites.to_h { |site| [site.to_sym, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @enabled_set = build_enabled_set(enable_operators)
@@ -101,7 +101,7 @@ module Hurui
 
     def light? = @light
     def thorough? = !@light
-    def skip_site?(name) = @skip_sites.key?(name)
+    def skip_site?(name) = @skip_sites.key?(name.to_sym)
     def skip_heredoc_literals? = @skip_heredoc_literals
 
     def operator_enabled?(operator)

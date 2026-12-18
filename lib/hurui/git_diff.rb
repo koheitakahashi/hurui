@@ -24,7 +24,7 @@ module Hurui
       cmd.concat(only_files) if only_files && !only_files.empty?
 
       stdout, stderr, status = Open3.capture3(*cmd, chdir: work_dir)
-      raise Hurui::Error, "git diff failed for ref '#{ref}': #{stderr.strip}" unless status.success?
+      raise Hurui::GitError, "git diff failed for ref '#{ref}': #{stderr.strip}" unless status.success?
 
       repo_prefix = relative_repo_prefix(work_dir)
       result = parse_diff(stdout, work_dir: work_dir, repo_prefix: repo_prefix, excluded_prefixes: prefixes)

@@ -23,14 +23,15 @@ module Hurui
     end
 
     def extract_subjects
+      resolved = @config.resolve_targets
       subjects = []
-      @config.target_files.each do |file|
+      resolved.target_files.each do |file|
         full = @config.resolve_in_root(file)
-        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
+        raise Hurui::TargetNotFoundError, "Target file not found: #{file}" unless File.exist?(full)
 
         source = File.read(full)
         index = SourceIndex.new(source)
-        file_ranges = @config.line_ranges[file]
+        file_ranges = resolved.line_ranges[file]
         SubjectExtractor.extract(file, source, source_index: index, logger: @logger).each do |subj|
           next unless @config.subject_matches_target?(subj)
           next unless subject_in_line_ranges?(subj, file_ranges)
@@ -70,7 +71,8 @@ module Hurui
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
         cached_count: ctx.cached_count,
-        fail_fast_triggered: fail_fast_triggered
+        fail_fast_triggered: fail_fast_triggered,
+        min_score: @config.min_score
       )
     end
 
@@ -87,13 +89,14 @@ module Hurui
     end
 
     def plan_mutations
+      resolved = @config.resolve_targets
       spec_resolver = SpecResolver.new(@config)
       cache = @config.incremental? ? Cache.new(dir: @config.cache_dir, config: @config, logger: @logger) : nil
       ctx = new_plan_context(cache)
       id_counter = [0]
 
-      @config.target_files.each do |file|
-        plan_file(file, spec_resolver, ctx, id_counter)
+      resolved.target_files.each do |file|
+        plan_file(file, resolved.line_ranges[file], spec_resolver, ctx, id_counter)
       end
 
       ctx.subjects_by_file.each_value { |list| list.each(&:strip_ast!) }
@@ -119,9 +122,9 @@ module Hurui
       )
     end
 
-    def plan_file(file, spec_resolver, ctx, id_counter)
+    def plan_file(file, file_line_ranges, spec_resolver, ctx, id_counter)
       full = @config.resolve_in_root(file)
-      raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
+      raise Hurui::TargetNotFoundError, "Target file not found: #{file}" unless File.exist?(full)
 
       source = File.read(full)
       index = SourceIndex.new(source)
@@ -135,7 +138,6 @@ module Hurui
 
       resolved_specs = spec_resolver.resolve(file)
       ctx.spec_files_by_source[file] = resolved_specs
-      file_line_ranges = @config.line_ranges[file]
 
       subjects.each do |subject|
         plan_subject(subject, file, source, index, file_line_ranges, resolved_specs, ctx, id_counter)
@@ -191,7 +193,8 @@ module Hurui
         phases: phases,
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
-        cached_count: ctx.cached_count
+        cached_count: ctx.cached_count,
+        min_score: @config.min_score
       )
     end
 
@@ -229,7 +232,8 @@ module Hurui
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
         baseline_failed: true,
-        baseline_error: err_msg
+        baseline_error: err_msg,
+        min_score: @config.min_score
       )
     end
 

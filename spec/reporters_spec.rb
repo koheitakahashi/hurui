@@ -118,11 +118,18 @@ RSpec.describe "Hurui Reporters" do
 
       Hurui.register_reporter(:custom_test_fmt, custom_klass)
       begin
-        cfg = Hurui::Config.new(skip_config_file: true, format: :custom_test_fmt)
+        cfg = Hurui::Config.new(format: :custom_test_fmt)
         expect(Hurui::Reporter.fetch(:custom_test_fmt, config: cfg).render(report)).to eq("custom:1/3")
       ensure
-        Hurui::Reporter::Registry.unregister(:custom_test_fmt)
+        Hurui.unregister_reporter(:custom_test_fmt)
       end
+      expect(Hurui.reporters).not_to include(:custom_test_fmt)
+
+      min_rep = Hurui::RunReport.new(results: results, duration: 0.1, min_score: 0.8)
+      expect(min_rep.passed?).to be(false)
+      expect(min_rep.passed?(min_score: 0.3)).to be(true)
+      expect(min_rep.to_h[:summary][:killed]).to eq(1)
+      expect(results.first.to_h[:status]).to eq(:killed)
     end
 
     it "fails when all mutations are unresolved, any error occurred, or fail_fast triggered" do

@@ -22,6 +22,14 @@ module Hurui
   # @api public
   class UnsupportedPlatformError < Error; end
 
+  # Raised when a specified target source file cannot be found.
+  # @api public
+  class TargetNotFoundError < Error; end
+
+  # Raised when a Git command (e.g. `git diff` for `--since`) fails.
+  # @api public
+  class GitError < Error; end
+
   autoload :Config,         File.expand_path("hurui/config", __dir__)
   autoload :ConfigLoader,   File.expand_path("hurui/config_loader", __dir__)
   autoload :TargetResolver, File.expand_path("hurui/target_resolver", __dir__)
@@ -31,7 +39,6 @@ module Hurui
   autoload :Subject,        File.expand_path("hurui/subject", __dir__)
   autoload :Runner,         File.expand_path("hurui/runner", __dir__)
   autoload :CLI,            File.expand_path("hurui/cli", __dir__)
-  autoload :RakeTask,       File.expand_path("hurui/rake_task", __dir__)
   autoload :Cache,          File.expand_path("hurui/cache", __dir__)
 
   autoload :IPC,              File.expand_path("hurui/ipc", __dir__)
@@ -71,6 +78,10 @@ module Hurui
       Registry.register(name, klass)
     end
 
+    def self.unregister(name)
+      Registry.unregister(name)
+    end
+
     def self.fetch(name, config:)
       Registry.fetch(name, config: config)
     end
@@ -84,21 +95,25 @@ module Hurui
     # Runs mutation testing programmatically and returns a {Hurui::RunReport}.
     #
     # @api public
-    # @param config [Hurui::Config, nil] optional pre-built Config object
+    # @param config [Hurui::Config, String, Array<String>, nil] Config object, target path(s), or nil
     # @param stderr [IO] diagnostic output stream
-    # @param options [Hash] Config options when `config` is not passed
+    # @param integration [Hurui::Integration::Base, nil] optional custom test-framework integration
+    # @param options [Hash] Config options (merged via {Config#with} when `config` is a {Config})
     # @return [Hurui::RunReport]
     def run(config = nil, stderr: $stderr, integration: nil, **)
-      cfg = config || Config.new(**)
+      cfg = coerce_config(config, **)
       Runner.new(config: cfg, stderr: stderr, integration: integration).call
     end
 
     # Extracts method subjects matching the given configuration.
     #
     # @api public
+    # @param config [Hurui::Config, String, Array<String>, nil] Config object, target path(s), or nil
+    # @param stderr [IO] diagnostic output stream
+    # @param options [Hash] Config options (merged via {Config#with} when `config` is a {Config})
     # @return [Array<Hurui::Subject>]
     def subjects(config = nil, stderr: $stderr, **)
-      cfg = config || Config.new(**)
+      cfg = coerce_config(config, **)
       Runner.new(config: cfg, stderr: stderr).extract_subjects
     end
 
@@ -107,6 +122,13 @@ module Hurui
     # @api public
     def register_reporter(name, klass)
       Reporter.register(name, klass)
+    end
+
+    # Unregisters a previously registered custom reporter.
+    #
+    # @api public
+    def unregister_reporter(name)
+      Reporter.unregister(name)
     end
 
     # Returns all registered reporter format names.
@@ -135,6 +157,21 @@ module Hurui
     # @api public
     def unregister_operator(name)
       Mutator.unregister_operator(name)
+    end
+
+    private
+
+    def coerce_config(config, **options)
+      case config
+      when Config
+        options.empty? ? config : config.with(**options)
+      when String, Array
+        Config.new(target_files: Array(config), **options)
+      when nil
+        Config.new(**options)
+      else
+        raise ArgumentError, "Expected Hurui::Config, String, Array, or nil; got #{config.class}"
+      end
     end
   end
 end
