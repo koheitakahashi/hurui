@@ -106,4 +106,47 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 0
     Object.send(:remove_const, :HuruiLocalVarGuardSample) if defined?(HuruiLocalVarGuardSample)
   end
+
+  it "updates singleton copies for module_function methods (both block and symbol forms)" do
+    source = <<~RUBY
+      module HuruiModuleFuncSample
+        module_function
+
+        def add(a, b)
+          a + b
+        end
+
+        def sub(a, b)
+          a - b
+        end
+        module_function :sub
+      end
+    RUBY
+
+    Object.class_eval(source)
+    index = Hurui::SourceIndex.new(source)
+    subjects = Hurui::SubjectExtractor.extract("modfunc.rb", source, source_index: index)
+    counter = [0]
+    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+
+    plan = described_class.build(source: source, subjects: subjects, mutations: muts)
+    installed = described_class.install!(plan)
+
+    $__hurui_m = 0
+    expect(HuruiModuleFuncSample.add(10, 3)).to eq(13)
+    expect(HuruiModuleFuncSample.sub(10, 3)).to eq(7)
+
+    add_mut = muts.find { |m| m.subject_name == "HuruiModuleFuncSample#add" && m.operator == :arithmetic_operator }
+    expect(installed[add_mut.id]).to be(true)
+    $__hurui_m = add_mut.id
+    expect(HuruiModuleFuncSample.add(10, 3)).to eq(7)
+
+    sub_mut = muts.find { |m| m.subject_name == "HuruiModuleFuncSample#sub" && m.operator == :arithmetic_operator }
+    expect(installed[sub_mut.id]).to be(true)
+    $__hurui_m = sub_mut.id
+    expect(HuruiModuleFuncSample.sub(10, 3)).to eq(13)
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiModuleFuncSample) if defined?(HuruiModuleFuncSample)
+  end
 end
