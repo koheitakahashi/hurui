@@ -13,7 +13,10 @@ module Hurui
   #   3. Visibility preservation (`public` / `private` / `protected` / singleton methods)
   #   4. Automatic fallback (`DefFallback`) for unsupported constructs (default args, rescue/ensure, etc.)
   class Schemata
-    CompiledMethod = Data.define(:subject_name, :namespace, :lexical_nesting, :method_name, :singleton, :visibility, :file_path, :start_line, :source, :mutation_ids)
+    CompiledMethod = Data.define(
+      :subject_name, :namespace, :lexical_nesting, :method_name, :singleton,
+      :visibility, :file_path, :start_line, :start_offset, :source, :original_source, :mutation_ids
+    )
     DefFallback = Data.define(:mutation_id, :namespace, :lexical_nesting, :method_name, :singleton, :visibility, :file_path, :start_line, :mutated_def, :original_def)
 
     Plan = Data.define(:compiled_methods, :schemata_ids, :fallbacks) do
@@ -30,13 +33,16 @@ module Hurui
       new(source: source, subjects: subjects, mutations: mutations).build
     end
 
-    def self.install!(plan)
+    def self.install!(plan, mutations_by_id: nil)
       $__hurui_m = 0
       installed_ids = {}
 
       plan.compiled_methods.each do |cm|
-        target_mod = resolve_target_module(cm.namespace, cm.singleton)
-        next unless target_mod
+        target_mod = resolve_or_load_target_module(cm)
+        unless target_mod
+          register_failed_fallbacks!(plan, cm, mutations_by_id)
+          next
+        end
 
         begin
           eval_def_in_module(
@@ -45,11 +51,75 @@ module Hurui
           )
           cm.mutation_ids.each { |id| installed_ids[id] = true }
         rescue StandardError
-          nil
+          register_failed_fallbacks!(plan, cm, mutations_by_id)
         end
       end
 
       installed_ids
+    end
+
+    def self.uninstall!(plan, installed_ids: nil)
+      $__hurui_m = 0
+      plan.compiled_methods.each do |cm|
+        next if installed_ids && cm.mutation_ids.none? { |id| installed_ids[id] }
+
+        target_mod = resolve_target_module(cm.namespace, cm.singleton)
+        next unless target_mod
+
+        eval_def_in_module(
+          target_mod, cm.original_source, cm.method_name, cm.visibility, cm.singleton, cm.file_path, cm.start_line,
+          lexical_nesting: cm.lexical_nesting
+        )
+      rescue StandardError
+        nil
+      end
+    end
+
+    def self.resolve_or_load_target_module(compiled_method)
+      mod = resolve_target_module(compiled_method.namespace, compiled_method.singleton)
+      return mod if mod
+
+      if File.exist?(compiled_method.file_path)
+        begin
+          require File.expand_path(compiled_method.file_path)
+        rescue LoadError, StandardError
+          nil
+        end
+      end
+      resolve_target_module(compiled_method.namespace, compiled_method.singleton)
+    end
+
+    def self.register_failed_fallbacks!(plan, compiled_method, mutations_by_id)
+      return unless mutations_by_id
+
+      orig_def = compiled_method.original_source
+      compiled_method.mutation_ids.each do |mut_id|
+        plan.schemata_ids.delete(mut_id)
+        mut = mutations_by_id[mut_id]
+        next unless mut
+
+        rel_off = mut.offset - compiled_method.start_offset
+        next if rel_off.negative? || (rel_off + mut.length) > orig_def.bytesize
+
+        mut_def = +""
+        mut_def << orig_def.byteslice(0, rel_off)
+        mut_def << mut.replacement
+        mut_def << orig_def.byteslice(rel_off + mut.length, orig_def.bytesize - rel_off - mut.length)
+        next unless Prism.parse_success?(mut_def)
+
+        plan.fallbacks[mut_id] = DefFallback.new(
+          mutation_id: mut_id,
+          namespace: compiled_method.namespace,
+          lexical_nesting: compiled_method.lexical_nesting,
+          method_name: compiled_method.method_name,
+          singleton: compiled_method.singleton,
+          visibility: compiled_method.visibility,
+          file_path: compiled_method.file_path,
+          start_line: compiled_method.start_line,
+          mutated_def: mut_def,
+          original_def: orig_def
+        )
+      end
     end
 
     def self.apply_fallback(fallback) # rubocop:disable Naming/PredicateMethod
@@ -288,6 +358,7 @@ module Hurui
 
       return nil unless Prism.parse_success?(full_def)
 
+      orig_def = @source.byteslice(subject.start_offset, subject.end_offset - subject.start_offset)
       CompiledMethod.new(
         subject_name: subject.name,
         namespace: subject.namespace,
@@ -297,7 +368,9 @@ module Hurui
         visibility: subject.visibility,
         file_path: subject.file_path,
         start_line: subject.start_line,
+        start_offset: subject.start_offset,
         source: full_def,
+        original_source: orig_def,
         mutation_ids: mut_ids
       )
     end

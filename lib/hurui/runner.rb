@@ -39,6 +39,7 @@ module Hurui
       unresolved_results = []
       cached_results = []
       cached_count = 0
+      disabled_count = 0
       cache_keys_by_subject = {}
       uncached_mutations_by_subject = Hash.new { |hash, key| hash[key] = [] }
       id_counter = [0]
@@ -51,8 +52,9 @@ module Hurui
         sources_by_file[file] = source
         source_indices[file] = index
 
-        subjects = SubjectExtractor.extract(file, source, source_index: index)
-                                   .select { |subj| @config.subject_matches_target?(subj) }
+        extraction = SubjectExtractor.extract_with_stats(file, source, source_index: index)
+        disabled_count += extraction.disabled_count
+        subjects = extraction.subjects.select { |subj| @config.subject_matches_target?(subj) }
         subjects_by_file[file] = subjects
 
         resolved_specs = spec_resolver.resolve(file)
@@ -111,6 +113,7 @@ module Hurui
           duration: total_dur,
           phases: phases,
           source_indices: source_indices,
+          disabled_count: disabled_count,
           cached_count: cached_count
         )
       end
@@ -141,6 +144,7 @@ module Hurui
             duration: total_dur,
             phases: phases,
             source_indices: source_indices,
+            disabled_count: disabled_count,
             baseline_failed: true,
             baseline_error: err_msg
           )
@@ -165,27 +169,34 @@ module Hurui
         end
       end
 
+      fail_fast_triggered = false
       executed_results = if runnable_mutations.empty?
                            []
                          else
                            merged_plan = build_merged_schemata_plan(sources_by_file, subjects_by_file, runnable_mutations)
-                           installed_ids = Schemata.install!(merged_plan)
-
                            mutations_by_id = runnable_mutations.to_h { |mutation| [mutation.id, mutation] }
-                           worker_count = [@config.jobs, runnable_mutations.length].min
-                           timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration, worker_count: worker_count)
+                           installed_ids = Schemata.install!(merged_plan, mutations_by_id: mutations_by_id)
 
-                           pool = WorkerPool.new(
-                             config: @config,
-                             rspec_runner: rspec_runner,
-                             schemata_plan: merged_plan,
-                             installed_schemata_ids: installed_ids,
-                             mutations_by_id: mutations_by_id,
-                             spec_files_by_source: spec_files_by_source,
-                             timeout_sec: timeout_sec
-                           )
+                           begin
+                             worker_count = [@config.jobs, runnable_mutations.length].min
+                             timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration, worker_count: worker_count)
 
-                           execute_with_optional_probe(pool, runnable_mutations)
+                             pool = WorkerPool.new(
+                               config: @config,
+                               rspec_runner: rspec_runner,
+                               schemata_plan: merged_plan,
+                               installed_schemata_ids: installed_ids,
+                               mutations_by_id: mutations_by_id,
+                               spec_files_by_source: spec_files_by_source,
+                               timeout_sec: timeout_sec
+                             )
+
+                             res = execute_with_optional_probe(pool, runnable_mutations)
+                             fail_fast_triggered = pool.fail_fast_triggered?
+                             res
+                           ensure
+                             Schemata.uninstall!(merged_plan, installed_ids: installed_ids)
+                           end
                          end
 
       results_by_id = {}
@@ -212,7 +223,9 @@ module Hurui
         duration: total_dur,
         phases: phases,
         source_indices: source_indices,
-        cached_count: cached_count
+        disabled_count: disabled_count,
+        cached_count: cached_count,
+        fail_fast_triggered: fail_fast_triggered
       )
     end
 

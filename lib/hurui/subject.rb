@@ -2,11 +2,14 @@
 
 module Hurui
   # Represents a single Ruby method extracted from a source file via Prism.
+  #
+  # @api public
   class Subject
     attr_reader :file_path, :namespace, :lexical_nesting, :method_name, :singleton, :visibility,
                 :start_offset, :end_offset, :body_start_offset, :body_end_offset,
                 :start_line, :end_line, :statement_spans,
-                :local_var_writes, :local_var_reads, :endless, :has_rescue
+                :local_var_writes, :local_var_reads, :endless, :has_rescue,
+                :disabled_operators
     attr_accessor :node
 
     def initialize(
@@ -27,6 +30,7 @@ module Hurui
       endless:,
       has_rescue:,
       lexical_nesting: [],
+      disabled_operators: [],
       node: nil
     )
       @file_path = file_path
@@ -46,6 +50,7 @@ module Hurui
       @local_var_reads = local_var_reads
       @endless = endless
       @has_rescue = has_rescue
+      @disabled_operators = disabled_operators.map(&:to_sym).freeze
       @node = node
     end
 
@@ -61,6 +66,11 @@ module Hurui
 
     def line_range
       @start_line..@end_line
+    end
+
+    def update_visibility!(new_visibility)
+      @visibility = new_visibility
+      self
     end
 
     # Drop heavy Prism AST node before shipping across fork/Marshal boundaries.

@@ -92,6 +92,36 @@ RSpec.describe "Hurui Reporters" do
       expect(html).not_to include("<script>alert(1)</script>")
       expect(html).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
     end
+
+    it "renders baseline failure banner and includes unresolved mutations in Actionable count" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :html)
+      failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "boom <spec>")
+      html_fail = described_class.new(config: cfg).render(failed)
+      expect(html_fail).to include("BASELINE FAILED")
+      expect(html_fail).to include("boom &lt;spec&gt;")
+      expect(html_fail).not_to include("100.00%")
+
+      unresolved_res = Hurui::MutationResult.new(mutation: mutations[2], status: :unresolved, error_message: "no spec")
+      rep_with_unres = Hurui::RunReport.new(results: [results[0], unresolved_res], duration: 0.1)
+      html_unres = described_class.new(config: cfg).render(rep_with_unres)
+      expect(html_unres).to include("Actionable (1)")
+    end
+  end
+
+  describe "RunReport pass/fail semantics" do
+    it "fails when all mutations are unresolved, any error occurred, or fail_fast triggered" do
+      unres = Hurui::MutationResult.new(mutation: mutations[0], status: :unresolved)
+      rep_unres = Hurui::RunReport.new(results: [unres], duration: 0.1)
+      expect(rep_unres.score).to eq(0.0)
+      expect(rep_unres.passed?).to be(false)
+
+      err = Hurui::MutationResult.new(mutation: mutations[0], status: :error, error_message: "boom")
+      rep_err = Hurui::RunReport.new(results: [results[0], err], duration: 0.1)
+      expect(rep_err.passed?).to be(false)
+
+      rep_ff = Hurui::RunReport.new(results: [results[0]], duration: 0.1, fail_fast_triggered: true)
+      expect(rep_ff.passed?).to be(false)
+    end
   end
 
   describe Hurui::Reporter::Github do
@@ -112,6 +142,20 @@ RSpec.describe "Hurui Reporters" do
       out = described_class.new(config: cfg).render(failed)
 
       expect(out).to eq("::error title=Hurui Baseline Failed::line1%0Aline2\n")
+    end
+
+    it "reports execution errors and unresolved specs with distinct titles rather than Minimum Score Not Met" do
+      cfg = Hurui::Config.new(skip_config_file: true, format: :github, min_score: 0.0)
+      err_res = Hurui::MutationResult.new(mutation: mutations[0], status: :error, error_message: "crash")
+      rep_err = Hurui::RunReport.new(results: [results[0], err_res], duration: 0.1)
+      out_err = described_class.new(config: cfg).render(rep_err)
+      expect(out_err).to include("::error title=Hurui Execution Errors::")
+      expect(out_err).not_to include("Minimum Score Not Met")
+
+      unres = Hurui::MutationResult.new(mutation: mutations[0], status: :unresolved)
+      rep_unres = Hurui::RunReport.new(results: [unres], duration: 0.1)
+      out_unres = described_class.new(config: cfg).render(rep_unres)
+      expect(out_unres).to include("::error title=Hurui Unresolved Specs::")
     end
   end
 end

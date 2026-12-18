@@ -376,8 +376,34 @@ RSpec.describe Hurui::Schemata do
     expect(installed[sub_mut.id]).to be(true)
     $__hurui_m = sub_mut.id
     expect(obj.multi(4)).to eq(13)
+
+    described_class.uninstall!(plan, installed_ids: installed)
+    $__hurui_m = sub_mut.id
+    expect(obj.multi(4)).to eq(7)
   ensure
     $__hurui_m = 0
     Object.send(:remove_const, :HuruiGuardSample) if defined?(HuruiGuardSample)
+  end
+
+  it "registers fallbacks cleanly when Schemata.install! cannot resolve a target module" do
+    source = <<~RUBY
+      class HuruiUnloadedForInstall
+        def calc(x)
+          x + 1
+        end
+      end
+    RUBY
+
+    index = Hurui::SourceIndex.new(source)
+    subj = Hurui::SubjectExtractor.extract("unloaded.rb", source, source_index: index).first
+    muts = Hurui::Mutator.generate(subj, source, source_index: index)
+    plan = described_class.build(source: source, subjects: [subj], mutations: muts)
+    muts_by_id = muts.to_h { |mutation| [mutation.id, mutation] }
+
+    installed = described_class.install!(plan, mutations_by_id: muts_by_id)
+    expect(installed).to be_empty
+    muts.each do |mutation|
+      expect(plan.fallback_for(mutation.id)).not_to be_nil
+    end
   end
 end

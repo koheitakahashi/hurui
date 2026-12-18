@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "optparse"
 
 module Hurui
@@ -54,6 +55,18 @@ module Hurui
     end
 
     def run_init
+      show_help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: hurui init [options]"
+        opts.on("-h", "--help", "Show this help") { show_help = true }
+      end
+      parser.parse!(@argv)
+
+      if show_help
+        @stdout.puts parser
+        return 0
+      end
+
       path = ".hurui.yml"
       if File.exist?(path)
         @stderr.puts "#{path} already exists."
@@ -83,6 +96,8 @@ module Hurui
 
     def run_subjects
       config = build_config_from_args
+      return 0 if config == :early_exit
+
       subjects = Runner.new(config: config, stderr: @stderr).extract_subjects
       if config.json?
         require "json"
@@ -100,6 +115,8 @@ module Hurui
 
     def run_mutations
       config = build_config_from_args
+      return 0 if config == :early_exit
+
       if config.target_files.empty?
         @stderr.puts "hurui: no target files specified (pass files, directories, or --since REF)."
         return 2
@@ -111,6 +128,7 @@ module Hurui
       output_text = build_reporter(config).render(report)
 
       if config.output
+        FileUtils.mkdir_p(File.dirname(config.output)) unless File.dirname(config.output) == "."
         File.write(config.output, output_text)
         @stdout.puts "Wrote #{config.format} report to #{config.output}" unless config.quiet?
       else
@@ -147,6 +165,7 @@ module Hurui
     def build_config_from_args
       opts_hash = {}
       read_stdin = false
+      early_exit = nil
       spec_files = []
       exclude_patterns = []
 
@@ -200,15 +219,17 @@ module Hurui
         opts.on("-q", "--quiet", "Suppress non-error text output") { opts_hash[:quiet] = true }
         opts.on("--version", "Show version") do
           @stdout.puts "hurui #{Hurui::VERSION}"
-          exit 0
+          early_exit = :version
         end
         opts.on("-h", "--help", "Show this help") do
           @stdout.puts opts
-          exit 0
+          early_exit = :help
         end
       end
 
       files = parser.parse(@argv)
+      return :early_exit if early_exit
+
       if read_stdin
         @stdin.each_line do |line|
           path = line.strip

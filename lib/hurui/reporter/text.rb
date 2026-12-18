@@ -38,7 +38,9 @@ module Hurui
           mps: mps_str
         )
         lines << "Cached: #{report.cached_count} mutations (incremental)" if report.cached_count.positive?
+        lines << "Disabled: #{report.disabled_count} method(s) (# hurui:disable)" if report.disabled_count.positive?
         lines << "Unresolved: #{report.unresolved} mutations (no matching spec)" if report.unresolved.positive?
+        lines << "Stopped early: --fail-fast threshold (#{@config.fail_fast}) reached." if report.fail_fast_triggered?
 
         notable = report.survived_results + report.uncovered_results + report.timeout_results + report.error_results
         if notable.any?

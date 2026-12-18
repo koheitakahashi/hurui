@@ -31,6 +31,12 @@ module Hurui
 
         if report.passed?(min_score: @config.min_score)
           lines << "::notice title=Hurui Mutation Report::#{escape_data(summary)}"
+        elsif report.fail_fast_triggered?
+          lines << "::error title=Hurui Fail-Fast Triggered::#{escape_data("#{summary} (fail_fast: #{@config.fail_fast})")}"
+        elsif report.errors.positive?
+          lines << "::error title=Hurui Execution Errors::#{escape_data(summary)}"
+        elsif report.total.positive? && report.denominator.zero? && report.unresolved.positive?
+          lines << "::error title=Hurui Unresolved Specs::#{escape_data(summary)}"
         else
           min_pct = format("%.2f%%", @config.min_score * 100.0)
           lines << "::error title=Hurui Minimum Score Not Met::#{escape_data("#{summary} (min_score: #{min_pct})")}"
