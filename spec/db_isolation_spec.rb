@@ -74,10 +74,10 @@ RSpec.describe Hurui::DbIsolation do
         expect(plan.slot_configs[1][:database]).to start_with("/")
         expect(plan.slot_configs[2][:database]).to start_with("/")
         expect(plan.sqlite_files.length).to eq(2)
-        expect(plan.sqlite_files.all? { |p| File.exist?(p) }).to be(true)
+        expect(plan.sqlite_files.all? { |path| File.exist?(path) }).to be(true)
 
         described_class.cleanup(plan)
-        expect(plan.sqlite_files.any? { |p| File.exist?(p) }).to be(false)
+        expect(plan.sqlite_files.any? { |path| File.exist?(path) }).to be(false)
       end
     end
   end
@@ -110,7 +110,6 @@ RSpec.describe Hurui::DbIsolation do
     fake_ar.const_set(:Base, fake_base)
     stub_const("ActiveRecord", fake_ar)
 
-    # Multi-connection pool path
     seen_parallel = []
     mutex = Mutex.new
     fake_pool = Object.new
@@ -124,7 +123,6 @@ RSpec.describe Hurui::DbIsolation do
     expect(seen_parallel.map(&:first).uniq).to eq([:pooled_conn])
     expect(seen_parallel.map(&:last).sort).to eq([1, 2, 3])
 
-    # Sequential fallback when pool size is 1
     seen_seq = []
     small_pool = Object.new
     small_pool.define_singleton_method(:size) { 1 }

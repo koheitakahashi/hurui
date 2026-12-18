@@ -106,14 +106,11 @@ module Hurui
       end
 
       def visit_call_node(node)
-        # Skip Sorbet `sig { ... }` / `sig(:final) { ... }` / `T::Sig::WithoutRuntime.sig { ... }` blocks.
         if node.name == :sig && !node.block.nil? && sorbet_sig_call?(node)
           @pending_abstract_sig = abstract_sig_block?(node.block)
           return
         end
 
-        # Handle ActiveSupport::Concern `class_methods do ... end` blocks, which define
-        # methods on the enclosing module's `::ClassMethods` submodule.
         if node.receiver.nil? && node.name == :class_methods && node.arguments.nil? && !node.block.nil? &&
            @nesting_stack.last&.first == :module
           with_scope(:module, "ClassMethods") { visit(node.block) }
@@ -133,15 +130,11 @@ module Hurui
             end
             return
           elsif node.name == :module_function
-            # Handle `module_function :foo, :bar` after defs in the current module
             mark_module_function_symbols(node.arguments.arguments)
             return
           end
         end
 
-        # Skip anonymous `Class.new`, `Module.new`, `Struct.new`, and `Data.define` blocks
-        # that are not directly assigned to a constant, so their methods are not falsely
-        # attributed to the enclosing class or module.
         return if dynamic_namespace_builder_kind(node)
 
         super
@@ -163,7 +156,7 @@ module Hurui
         has_rescue = body.is_a?(Prism::BeginNode) && (!body.rescue_clause.nil? || !body.ensure_clause.nil?)
         stmts_node = extract_statements_node(body)
         stmt_spans = if stmts_node
-                       stmts_node.body.map { |s| [s.location.start_offset, s.location.end_offset] }
+                       stmts_node.body.map { |stmt| [stmt.location.start_offset, stmt.location.end_offset] }
                      else
                        []
                      end
@@ -235,10 +228,10 @@ module Hurui
         end
         return if names.empty?
 
-        @subjects.each do |s|
-          next unless !s.singleton? && s.namespace == ns && names.include?(s.method_name)
+        @subjects.each do |subject|
+          next unless !subject.singleton? && subject.namespace == ns && names.include?(subject.method_name)
 
-          s.instance_variable_set(:@visibility, :module_function)
+          subject.instance_variable_set(:@visibility, :module_function)
         end
       end
 
@@ -282,8 +275,8 @@ module Hurui
 
       def initialize
         super
-        @writes = Hash.new { |h, k| h[k] = [] }
-        @reads = Hash.new { |h, k| h[k] = [] }
+        @writes = Hash.new { |map, key| map[key] = [] }
+        @reads = Hash.new { |map, key| map[key] = [] }
       end
 
       def visit_local_variable_write_node(node)

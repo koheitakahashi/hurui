@@ -65,7 +65,6 @@ module Hurui
       kind = classify_adapter(cfg[:adapter])
       return nil unless kind
 
-      # Case 1: config/database.yml already interpolates TEST_ENV_NUMBER (e.g. parallel_tests)
       if database_yml_uses_test_env_number?
         slot_configs = {}
         worker_count.times do |slot|
@@ -83,7 +82,6 @@ module Hurui
 
       return nil unless copy_worker_databases
 
-      # Case 2: Clone per-worker databases for slots 1..(worker_count - 1) (slot 0 uses original DB)
       token = SecureRandom.hex(4)
       case kind
       when :sqlite
@@ -160,8 +158,8 @@ module Hurui
       when :mysql
         cleanup_mysql_clones(plan, stderr: stderr)
       end
-    rescue StandardError => e
-      stderr&.puts "[hurui] Warning: failed to clean up worker databases: #{e.message}"
+    rescue StandardError => error
+      stderr&.puts "[hurui] Warning: failed to clean up worker databases: #{error.message}"
     end
 
     def classify_adapter(adapter)
@@ -205,7 +203,7 @@ module Hurui
       candidates = []
       candidates << File.join(::Rails.root.to_s, "config", "database.yml") if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
       candidates << File.join("config", "database.yml")
-      candidates.uniq.find { |p| File.exist?(p) }
+      candidates.uniq.find { |path| File.exist?(path) }
     rescue StandardError
       nil
     end
@@ -232,8 +230,7 @@ module Hurui
         env_cfg = parsed[env_name]
         return fallback_cfg unless env_cfg.is_a?(Hash)
 
-        # Handle Rails multi-DB nested configs (e.g. test: { primary: { ... } })
-        target = env_cfg.key?("adapter") ? env_cfg : env_cfg.values.find { |v| v.is_a?(Hash) && v.key?("adapter") }
+        target = env_cfg.key?("adapter") ? env_cfg : env_cfg.values.find { |val| val.is_a?(Hash) && val.key?("adapter") }
         return fallback_cfg unless target
 
         target.transform_keys(&:to_sym)
@@ -265,8 +262,6 @@ module Hurui
       db_path = resolve_sqlite_path(cfg[:database])
       return nil unless db_path
 
-      # Flush any WAL frames into the main DB file and release connections before copying
-      # so cloned worker databases are consistent snapshots with no open handles.
       begin
         ::ActiveRecord::Base.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
       rescue StandardError
@@ -332,7 +327,6 @@ module Hurui
       slot_configs = { 0 => cfg }
       cloned = []
 
-      # Disconnect from source_db and connect to maintenance DB (`postgres`) so WITH TEMPLATE succeeds.
       before_fork
       admin_cfg = cfg.merge(database: "postgres", schema_search_path: nil)
 
@@ -340,7 +334,6 @@ module Hurui
         ::ActiveRecord::Base.establish_connection(admin_cfg)
         conn = ::ActiveRecord::Base.connection
 
-        # Ensure no lingering idle sessions on source_db block CREATE DATABASE WITH TEMPLATE.
         terminate_pg_backends(conn, source_db)
 
         (1...worker_count).each do |slot|
@@ -350,8 +343,8 @@ module Hurui
           cloned << clone_db
           slot_configs[slot] = cfg.merge(database: clone_db)
         end
-      rescue StandardError => e
-        stderr&.puts "[hurui] Warning: PostgreSQL worker DB cloning skipped (#{e.message}); falling back to shared DB."
+      rescue StandardError => error
+        stderr&.puts "[hurui] Warning: PostgreSQL worker DB cloning skipped (#{error.message}); falling back to shared DB."
         cleanup_postgresql_clones(
           WorkerPlan.new(adapter_kind: :postgresql, base_config: cfg, slot_configs: {}, cloned_databases: cloned,
                          sqlite_files: [], uses_test_env_number: false),
@@ -383,12 +376,11 @@ module Hurui
       run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
         conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}" WITH (FORCE)))
       rescue StandardError
-        # Fallback for PostgreSQL < 13 without WITH (FORCE)
         terminate_pg_backends(conn, clone_db)
         conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}"))
       end
-    rescue StandardError => e
-      stderr&.puts "[hurui] Warning: failed to drop PostgreSQL worker DBs: #{e.message}"
+    rescue StandardError => error
+      stderr&.puts "[hurui] Warning: failed to drop PostgreSQL worker DBs: #{error.message}"
     ensure
       before_fork
       begin
@@ -454,7 +446,6 @@ module Hurui
           non_empty_tables[tbl] = has_rows
           next unless has_rows
 
-          # Exclude VIRTUAL/STORED GENERATED columns from INSERT column list.
           cols = conn.select_rows("SHOW COLUMNS FROM #{src_q}.#{tbl_q}").filter_map do |col_row|
             col_name = col_row[0]
             extra = col_row[5].to_s.upcase
@@ -467,13 +458,10 @@ module Hurui
         views.each do |vw|
           vw_q = mysql_ident(vw)
           ddl = conn.select_rows("SHOW CREATE VIEW #{src_q}.#{vw_q}").first[1]
-          # Strip DEFINER clause and rewrite explicit source_db qualifications.
           cleaned = ddl.sub(/\ACREATE\s+ALGORITHM=\S+\s+DEFINER=\S+\s+SQL\s+SECURITY\s+\S+\s+VIEW/i, "CREATE VIEW")
           view_defs[vw] = cleaned
         end
 
-        # Clone sequentially in the parent before forking workers so MySQL C extensions
-        # (mysql2/trilogy/OpenSSL/DNS) are never used concurrently across threads pre-fork.
         (1...worker_count).each do |slot|
           clone_db = truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 64)
           clone_q = mysql_ident(clone_db)
@@ -484,7 +472,6 @@ module Hurui
 
           begin
             conn.execute("SET FOREIGN_KEY_CHECKS = 0")
-            # USE clone_db so unqualified REFERENCES in CREATE TABLE bind to clone_db.
             conn.execute("USE #{clone_q}")
 
             base_tables.each do |tbl|
@@ -494,7 +481,7 @@ module Hurui
               cols = table_cols[tbl]
               next if cols.nil? || cols.empty?
 
-              col_list = cols.map { |c| mysql_ident(c) }.join(", ")
+              col_list = cols.map { |col| mysql_ident(col) }.join(", ")
               tbl_q = mysql_ident(tbl)
               conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
             end
@@ -518,8 +505,8 @@ module Hurui
 
           slot_configs[slot] = cfg.merge(database: clone_db)
         end
-      rescue StandardError => e
-        stderr&.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{e.message}); falling back to shared DB."
+      rescue StandardError => error
+        stderr&.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{error.message}); falling back to shared DB."
         cleanup_mysql_clones(
           WorkerPlan.new(adapter_kind: :mysql, base_config: cfg, slot_configs: {}, cloned_databases: cloned,
                          sqlite_files: [], uses_test_env_number: false),
@@ -544,8 +531,8 @@ module Hurui
       run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
         conn.execute("DROP DATABASE IF EXISTS #{mysql_ident(clone_db)}")
       end
-    rescue StandardError => e
-      stderr&.puts "[hurui] Warning: failed to drop MySQL worker DBs: #{e.message}"
+    rescue StandardError => error
+      stderr&.puts "[hurui] Warning: failed to drop MySQL worker DBs: #{error.message}"
     end
 
     # Executes `block.call(conn, item)` across bounded ActiveRecord connection pool threads
@@ -555,7 +542,6 @@ module Hurui
 
       pool = ::ActiveRecord::Base.respond_to?(:connection_pool) ? ::ActiveRecord::Base.connection_pool : nil
       pool_size = pool.respond_to?(:size) ? pool.size.to_i : 1
-      # Reserve 1 slot for the caller thread (which may already hold a checked-out connection).
       concurrency = [items.length, pool_size - 1, max_threads].min
 
       if concurrency <= 1 || !pool.respond_to?(:with_connection)
@@ -583,8 +569,8 @@ module Hurui
               block.call(conn, item)
             end
           end
-        rescue StandardError => e
-          err_mutex.synchronize { first_error ||= e }
+        rescue StandardError => error
+          err_mutex.synchronize { first_error ||= error }
         end
       end
       threads.each(&:join)

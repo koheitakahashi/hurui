@@ -27,7 +27,6 @@ module Hurui
       total_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       phases = { planning: 0.0, baseline: 0.0, execution: 0.0 }
 
-      # ── Phase 1: Planning ───────────────────────────────────────────────────
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       spec_resolver = SpecResolver.new(@config)
       cache = @config.incremental? ? Cache.new(dir: @config.cache_dir, config: @config) : nil
@@ -41,7 +40,7 @@ module Hurui
       cached_results = []
       cached_count = 0
       cache_keys_by_subject = {}
-      uncached_mutations_by_subject = Hash.new { |h, k| h[k] = [] }
+      uncached_mutations_by_subject = Hash.new { |hash, key| hash[key] = [] }
       id_counter = [0]
 
       @config.target_files.each do |file|
@@ -53,7 +52,7 @@ module Hurui
         source_indices[file] = index
 
         subjects = SubjectExtractor.extract(file, source, source_index: index)
-                                   .select { |s| @config.subject_matches_target?(s) }
+                                   .select { |subj| @config.subject_matches_target?(subj) }
         subjects_by_file[file] = subjects
 
         resolved_specs = spec_resolver.resolve(file)
@@ -76,9 +75,9 @@ module Hurui
           next if muts.empty?
 
           if resolved_specs.empty?
-            muts.each do |m|
+            muts.each do |mutation|
               unresolved_results << MutationResult.new(
-                mutation: m,
+                mutation: mutation,
                 status: :unresolved,
                 error_message: "No matching spec file resolved for #{file}"
               )
@@ -101,8 +100,6 @@ module Hurui
         end
       end
 
-      # Drop heavy Prism AST nodes before loading specs / forking workers;
-      # Schemata.build operates strictly on byte offsets and statement spans.
       subjects_by_file.each_value { |list| list.each(&:strip_ast!) }
 
       phases[:planning] = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
@@ -118,14 +115,13 @@ module Hurui
         )
       end
 
-      # ── Phase 2: Load Specs & Baseline ──────────────────────────────────────
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       active_files = all_mutations.map(&:file_path).uniq
-      unique_specs = active_files.flat_map { |f| spec_files_by_source[f] || [] }.uniq
+      unique_specs = active_files.flat_map { |file| spec_files_by_source[file] || [] }.uniq
 
       subject_line_ranges = {}
       subjects_by_file.each_value do |list|
-        list.each { |s| subject_line_ranges[s.name] = s.line_range }
+        list.each { |subj| subject_line_ranges[subj.name] = subj.line_range }
       end
 
       rspec_runner = RspecRunner.new(@config, subject_line_ranges: subject_line_ranges)
@@ -153,19 +149,18 @@ module Hurui
         phases[:baseline] = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
       end
 
-      # ── Phase 3: Filter Uncovered, Install Schemata & Execute in Zygote Pool ──
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       uncovered_results = []
       runnable_mutations = all_mutations
 
       if @config.skip_uncovered? && rspec_runner.coverage_available? && !@config.probe_first?
         runnable_mutations = []
-        all_mutations.each do |m|
-          specs = spec_files_by_source[m.file_path] || []
-          if rspec_runner.covered_mutation?(m, spec_files: specs)
-            runnable_mutations << m
+        all_mutations.each do |mutation|
+          specs = spec_files_by_source[mutation.file_path] || []
+          if rspec_runner.covered_mutation?(mutation, spec_files: specs)
+            runnable_mutations << mutation
           else
-            uncovered_results << MutationResult.new(mutation: m, status: :uncovered)
+            uncovered_results << MutationResult.new(mutation: mutation, status: :uncovered)
           end
         end
       end
@@ -176,7 +171,7 @@ module Hurui
                            merged_plan = build_merged_schemata_plan(sources_by_file, subjects_by_file, runnable_mutations)
                            installed_ids = Schemata.install!(merged_plan)
 
-                           mutations_by_id = runnable_mutations.to_h { |m| [m.id, m] }
+                           mutations_by_id = runnable_mutations.to_h { |mutation| [mutation.id, mutation] }
                            worker_count = [@config.jobs, runnable_mutations.length].min
                            timeout_sec = @config.effective_timeout(rspec_runner.baseline_duration, worker_count: worker_count)
 
@@ -194,12 +189,12 @@ module Hurui
                          end
 
       results_by_id = {}
-      uncovered_results.each { |r| results_by_id[r.mutation.id] = r }
-      executed_results.each { |r| results_by_id[r.mutation.id] = r }
-      ordered_executed = all_mutations.filter_map { |m| results_by_id[m.id] }
+      uncovered_results.each { |result| results_by_id[result.mutation.id] = result }
+      executed_results.each { |result| results_by_id[result.mutation.id] = result }
+      ordered_executed = all_mutations.filter_map { |mutation| results_by_id[mutation.id] }
 
       if cache
-        by_subject = ordered_executed.group_by { |r| r.mutation.subject_name }
+        by_subject = ordered_executed.group_by { |result| result.mutation.subject_name }
         by_subject.each do |subj_name, subj_results|
           key = cache_keys_by_subject[subj_name]
           expected = uncached_mutations_by_subject[subj_name]
@@ -263,29 +258,28 @@ module Hurui
         return res
       end
 
-      probes, regular = all_mutations.partition { |m| m.operator == :method_body_raise }
+      probes, regular = all_mutations.partition { |mutation| mutation.operator == :method_body_raise }
       probe_results = nil
       implied = []
       regular_results = nil
 
-      # Reuse a single persistent worker pool & isolated DB set across probe and regular phases.
       pool.with_session(max_workers: all_mutations.length) do
         probe_results = pool.execute(probes, &progress_cb)
 
         surviving_probe_subjects = {}
-        probe_results.each do |r|
-          surviving_probe_subjects[r.mutation.subject_name] = r.mutation.id if r.survived? || r.uncovered?
+        probe_results.each do |result|
+          surviving_probe_subjects[result.mutation.subject_name] = result.mutation.id if result.survived? || result.uncovered?
         end
 
         to_run = []
-        regular.each do |m|
-          if (probe_id = surviving_probe_subjects[m.subject_name])
-            r = MutationResult.new(mutation: m, status: :survived, implied_by: probe_id)
-            implied << r
+        regular.each do |mutation|
+          if (probe_id = surviving_probe_subjects[mutation.subject_name])
+            result = MutationResult.new(mutation: mutation, status: :survived, implied_by: probe_id)
+            implied << result
             pool.record_survived!
-            progress_cb.call(r)
+            progress_cb.call(result)
           else
-            to_run << m
+            to_run << mutation
           end
         end
 

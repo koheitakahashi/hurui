@@ -36,31 +36,26 @@ module Hurui
           [entry]
         end
       end
-      apply_pattern(files.uniq.select { |f| File.exist?(f) })
+      apply_pattern(files.uniq.select { |file| File.exist?(file) })
     end
 
     def compute(norm)
-      # 1. Explicit mapping from .hurui.yml
       if (mapped = @config.spec_mappings[norm])
-        existing = apply_pattern(mapped.select { |f| File.exist?(f) })
+        existing = apply_pattern(mapped.select { |file| File.exist?(file) })
         return existing unless existing.empty?
       end
 
-      # 2. Dedicated 1:1 mirror (plus controller -> request spec)
       stripped = strip_prefix(norm)
       candidates = primary_candidates(stripped)
-      dedicated = apply_pattern(candidates).find { |f| File.exist?(f) }
+      dedicated = apply_pattern(candidates).find { |file| File.exist?(file) }
       return [dedicated] if dedicated
 
-      # 3. Grouped spec directory: app/models/order.rb -> spec/models/order/**/*_spec.rb
       grouped = resolve_grouped_dir(stripped)
       return grouped unless grouped.empty?
 
-      # 4. Parent directory mirror: app/models/order/item.rb -> spec/models/order_spec.rb
       parent = resolve_parent_spec(stripped)
       return [parent] if parent
 
-      # 5. Full suite fallback (opt-in)
       if @config.fallback_to_full_suite?
         all = apply_pattern(Dir.glob("spec/**/*_spec.rb"))
         return all unless all.empty?
@@ -70,7 +65,7 @@ module Hurui
     end
 
     def strip_prefix(path)
-      prefix = STRIP_PREFIXES.find { |p| path.start_with?(p) }
+      prefix = STRIP_PREFIXES.find { |prefix_str| path.start_with?(prefix_str) }
       prefix ? path.delete_prefix(prefix) : path
     end
 
@@ -78,7 +73,6 @@ module Hurui
       spec_rel = stripped.sub(/\.rb\z/, "_spec.rb")
       list = []
 
-      # Rails controller -> request spec
       if stripped.start_with?("controllers/") && stripped.end_with?("_controller.rb")
         req = stripped.delete_prefix("controllers/").sub(/_controller\.rb\z/, "_spec.rb")
         list << "spec/requests/#{req}"
@@ -106,9 +100,9 @@ module Hurui
       dir_variants = [stem]
       dir_variants << parts[1..].join("/") if parts.length > 1
 
-      dir_variants.each do |v|
+      dir_variants.each do |variant|
         SPEC_ROOTS.each do |root|
-          dir = "#{root}/#{v}"
+          dir = "#{root}/#{variant}"
           next unless File.directory?(dir)
 
           files = apply_pattern(Dir.glob(File.join(dir, "**", "*_spec.rb")))
@@ -139,7 +133,7 @@ module Hurui
     def apply_pattern(files)
       return files unless @config.spec_pattern
 
-      files.select { |f| matches_pattern?(f) }
+      files.select { |file| matches_pattern?(file) }
     end
 
     def matches_pattern?(path)

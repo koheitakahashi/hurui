@@ -48,22 +48,25 @@ RSpec.describe Hurui::Sorbet do
     end
 
     it "mutates value expressions inside T.let/T.must/T.cast/T.unsafe without mutating T.* wrappers or T.absurd" do
-      compute = subjects.find { |s| s.method_name == "compute" }
+      compute = subjects.find { |subject| subject.method_name == "compute" }
       muts = Hurui::Mutator.generate(compute, source, source_index: index)
 
-      # Inner business logic IS mutated (`a + 10` -> `a - 10`, `extra * 2` -> `extra / 2`)
-      diffs = muts.map { |m| m.diff(index) }
-      expect(diffs.any? { |d| d.include?("T.let(a - 10, Integer)") }).to be(true)
-      expect(diffs.any? { |d| d.include?("T.cast(extra / 2, Integer)") }).to be(true)
+      diffs = muts.map { |mutation| mutation.diff(index) }
+      expect(diffs.any? { |diff| diff.include?("T.let(a - 10, Integer)") }).to be(true)
+      expect(diffs.any? { |diff| diff.include?("T.cast(extra / 2, Integer)") }).to be(true)
 
-      # T.* calls themselves are NOT replaced by `nil` in default (thorough) mode
-      expect(muts.none? { |m| m.operator == :call_to_nil && m.diff(index).include?("-     base = T.let") }).to be(true)
-      expect(muts.none? { |m| m.operator == :call_to_nil && m.diff(index).include?("-     extra = T.must") }).to be(true)
+      expect(muts.none? { |mutation| mutation.operator == :call_to_nil && mutation.diff(index).include?("-     base = T.let") }).to be(true)
+      expect(muts.none? { |mutation| mutation.operator == :call_to_nil && mutation.diff(index).include?("-     extra = T.must") }).to be(true)
 
-      # T.absurd is never mutated
-      exhaustive = subjects.find { |s| s.method_name == "exhaustive" }
+      exhaustive = subjects.find { |subject| subject.method_name == "exhaustive" }
       ex_muts = Hurui::Mutator.generate(exhaustive, source, source_index: index)
-      expect(ex_muts.none? { |m| m.diff(index).include?("T.absurd") && m.operator != :statement_deletion && m.operator != :method_body_nil }).to be(true)
+      expect(
+        ex_muts.none? do |mutation|
+          mutation.diff(index).include?("T.absurd") &&
+            mutation.operator != :statement_deletion &&
+            mutation.operator != :method_body_nil
+        end
+      ).to be(true)
     end
   end
 
@@ -124,55 +127,49 @@ RSpec.describe Hurui::Sorbet do
       index = Hurui::SourceIndex.new(source)
       subjects = Hurui::SubjectExtractor.extract("sorbet_live.rb", source, source_index: index)
       counter = [0]
-      muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+      muts = subjects.flat_map { |subject| Hurui::Mutator.generate(subject, source, source_index: index, id_counter: counter) }
 
       plan = Hurui::Schemata.build(source: source, subjects: subjects, mutations: muts)
       installed = Hurui::Schemata.install!(plan)
 
-      # 1. `override` method mutates cleanly & retains runtime type check
       child = HuruiSorbetChild.new
       $__hurui_m = 0
       expect(child.calc(4)).to eq(8)
       expect { child.calc("bad") }.to raise_error(TypeError)
 
-      calc_mut = muts.find { |m| m.subject_name == "HuruiSorbetChild#calc" && m.operator == :arithmetic_operator }
+      calc_mut = muts.find { |mutation| mutation.subject_name == "HuruiSorbetChild#calc" && mutation.operator == :arithmetic_operator }
       expect(installed[calc_mut.id]).to be(true)
       $__hurui_m = calc_mut.id
       expect(child.calc(4)).to eq(2)
 
-      # 2. `final!` + `sig(:final)` method mutates cleanly & retains runtime type check
       fin = HuruiSorbetFinal.new
       $__hurui_m = 0
       expect(fin.score(10)).to eq(15)
       expect { fin.score("bad") }.to raise_error(TypeError)
 
-      score_nil = muts.find { |m| m.subject_name == "HuruiSorbetFinal#score" && m.operator == :method_body_nil }
+      score_nil = muts.find { |mutation| mutation.subject_name == "HuruiSorbetFinal#score" && mutation.operator == :method_body_nil }
       expect(installed[score_nil.id]).to be(true)
       $__hurui_m = score_nil.id
-      # Returning nil from `returns(Integer)` MUST still trigger Sorbet TypeError!
       expect { fin.score(10) }.to raise_error(TypeError)
 
-      # 3. Fallback mutation (default arg `bonus = 5` -> `bonus = nil`) applies & restores cleanly with sig intact
       $__hurui_m = 0
-      default_mut = muts.find { |m| m.subject_name == "HuruiSorbetFinal#score" && m.operator == :default_arg_nil }
+      default_mut = muts.find { |mutation| mutation.subject_name == "HuruiSorbetFinal#score" && mutation.operator == :default_arg_nil }
       fb = plan.fallback_for(default_mut.id)
       expect(fb).not_to be_nil
 
       Hurui::Schemata.apply_fallback(fb)
-      expect { fin.score(10) }.to raise_error(TypeError) # nil violates Integer param sig!
+      expect { fin.score(10) }.to raise_error(TypeError)
 
       Hurui::Schemata.restore_fallback(fb)
       expect(fin.score(10)).to eq(15)
       expect { fin.score("bad") }.to raise_error(TypeError)
 
-      # 4. Singleton `sig(:final)` + `def self.triple`
       expect(HuruiSorbetFinal.triple(3)).to eq(9)
       expect { HuruiSorbetFinal.triple("bad") }.to raise_error(TypeError)
-      triple_mut = muts.find { |m| m.subject_name == "HuruiSorbetFinal.triple" && m.operator == :arithmetic_operator }
+      triple_mut = muts.find { |mutation| mutation.subject_name == "HuruiSorbetFinal.triple" && mutation.operator == :arithmetic_operator }
       $__hurui_m = triple_mut.id
       expect(HuruiSorbetFinal.triple(6)).to eq(2)
 
-      # 5. `private` + `sig` preserves private visibility & runtime type check
       $__hurui_m = 0
       expect(HuruiSorbetFinal.private_method_defined?(:secret)).to be(true)
       expect(fin.send(:secret, 5)).to eq(15)

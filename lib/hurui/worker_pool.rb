@@ -83,21 +83,18 @@ module Hurui
       worker_count = @workers.length
       max_batch = compute_max_batch_size(mutations.length, worker_count)
 
-      # Group mutations by spec files & subject for worker locality (context hooks + killer cache).
       ordered_mutations = order_for_locality(mutations)
-      # Queue stores [mutation_id, retries_remaining, single_only_flag]
-      queue = ordered_mutations.map { |m| [m.id, 1, false] }
+      queue = ordered_mutations.map { |mutation| [mutation.id, 1, false] }
       results_by_id = {}
 
       until queue.empty? && @workers.none?(&:busy)
-        # Dispatch batches to idle workers unless fail-fast already triggered
         unless fail_fast_reached?
-          @workers.each do |w|
+          @workers.each do |worker|
             break if queue.empty?
-            next if w.busy
+            next if worker.busy
 
             batch = dequeue_batch(queue, max_batch, worker_count)
-            dispatch(w, batch, queue)
+            dispatch(worker, batch, queue)
           end
         end
 
@@ -105,38 +102,37 @@ module Hurui
         break if busy_workers.empty?
 
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        min_remaining = busy_workers.map do |w|
-          limit = batch_timeout_for(w.current_batch.length)
-          [limit - (now - w.started_at), 0.01].max
+        min_remaining = busy_workers.map do |worker|
+          limit = batch_timeout_for(worker.current_batch.length)
+          [limit - (now - worker.started_at), 0.01].max
         end.min
 
         read_ios = busy_workers.map(&:from_worker)
         ready, = IO.select(read_ios, nil, nil, min_remaining)
 
         ready&.each do |io|
-          w = busy_workers.find { |wk| wk.from_worker == io }
-          next unless w
+          worker = busy_workers.find { |wk| wk.from_worker == io }
+          next unless worker
 
-          handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
+          handle_worker_reply(worker, queue, results_by_id, worker_count) do |res|
             @session_survived_count += 1 if res.survived?
             yield(res) if block_given?
           end
         end
 
-        # Check for timed-out workers
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        @workers.select(&:busy).each do |w|
-          limit = batch_timeout_for(w.current_batch.length)
-          next unless (now - w.started_at) >= limit
+        @workers.select(&:busy).each do |worker|
+          limit = batch_timeout_for(worker.current_batch.length)
+          next unless (now - worker.started_at) >= limit
 
-          handle_worker_timeout(w, queue, results_by_id, worker_count) do |res|
+          handle_worker_timeout(worker, queue, results_by_id, worker_count) do |res|
             @session_survived_count += 1 if res.survived?
             yield(res) if block_given?
           end
         end
       end
 
-      mutations.filter_map { |m| results_by_id[m.id] }
+      mutations.filter_map { |mutation| results_by_id[mutation.id] }
     end
 
     private
@@ -144,10 +140,10 @@ module Hurui
     def order_for_locality(mutations)
       return mutations if mutations.length <= 2
 
-      grouped = Hash.new { |h, k| h[k] = [] }
-      mutations.each do |m|
-        key = [@spec_files_by_source[m.file_path], m.subject_name]
-        grouped[key] << m
+      grouped = Hash.new { |hash, key| hash[key] = [] }
+      mutations.each do |mutation|
+        key = [@spec_files_by_source[mutation.file_path], mutation.subject_name]
+        grouped[key] << mutation
       end
       grouped.values.flatten(1)
     end
@@ -155,7 +151,6 @@ module Hurui
     def compute_max_batch_size(total_mutations, worker_count)
       return 1 if @config.fail_fast
 
-      # For heavy Rails/DB/IO specs (>= 50ms/example), keep batch_size = 1 for optimal load balance.
       durs = @rspec_runner.example_durations.compact
       avg_dur = durs.empty? ? 0.0 : (durs.sum / durs.length)
       return 1 if avg_dur >= 0.05
@@ -180,9 +175,8 @@ module Hurui
 
     def dequeue_batch(queue, max_size, worker_count)
       first = queue.shift
-      return [first] if first[2] || max_size <= 1 # single_only item
+      return [first] if first[2] || max_size <= 1
 
-      # Guided scheduling: taper batch size smoothly as the queue drains to avoid tail stragglers.
       guided = ((queue.length + 1).to_f / [worker_count * 2, 1].max).ceil
       target_size = guided.clamp(1, max_size)
 
@@ -198,7 +192,6 @@ module Hurui
       ids = batch.map(&:first)
       write_frame(worker.to_worker, ids)
     rescue Errno::EPIPE, IOError
-      # Worker died before receiving work; respawn and re-queue.
       respawn_worker(worker, @workers.length)
       batch.reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) }
     end
@@ -210,15 +203,14 @@ module Hurui
       worker.current_batch = nil
 
       if reply.nil?
-        # Unexpected worker crash (EOF / exit!)
         respawn_worker(worker, total_workers)
         requeue_or_error(batch, queue, results_by_id, "Worker crashed unexpectedly", &)
         return
       end
 
       needs_respawn = false
-      reply.each_with_index do |raw, i|
-        item = batch[i]
+      reply.each_with_index do |raw, idx|
+        item = batch[idx]
         next unless item
 
         mut_id, retries, = item
@@ -254,7 +246,6 @@ module Hurui
         end
       end
 
-      # Re-queue any remaining items from a batch truncated by poisoning
       if reply.length < batch.length
         batch[reply.length..].reverse_each do |mut_id, retries, _|
           queue.unshift([mut_id, retries, true])
@@ -271,7 +262,6 @@ module Hurui
       respawn_worker(worker, total_workers)
 
       if batch.length > 1
-        # Degrade batch into single items so only the true infinite-loop mutation times out.
         batch.reverse_each do |mut_id, retries, _|
           queue.unshift([mut_id, retries, true])
         end
@@ -318,7 +308,6 @@ module Hurui
       p_write.binmode
 
       pid = Process.fork do
-        # Close all pipes inherited from previously spawned sibling workers so EOF propagates immediately.
         @workers.each do |sibling|
           sibling.to_worker.close unless sibling.to_worker.closed?
           sibling.from_worker.close unless sibling.from_worker.closed?
@@ -376,7 +365,6 @@ module Hurui
         ids.each do |mut_id|
           raw = execute_one_in_worker(mut_id)
           batch_results << raw
-          # Stop processing the rest of the batch immediately if worker state is poisoned.
           break if %i[poisoned transient_error].include?(raw[:status])
         end
 
@@ -413,26 +401,25 @@ module Hurui
         { status: :error, killing_test: nil, examples_run: 0, duration: 0.0,
           error_message: "Mutation #{mut_id} has neither Schemata nor fallback plan" }
       end
-    rescue Exception => e # rubocop:disable Lint/RescueException
+    rescue Exception => error # rubocop:disable Lint/RescueException
       { status: :error, killing_test: nil, examples_run: 0, duration: 0.0,
-        error_message: "#{e.class}: #{e.message}" }
+        error_message: "#{error.class}: #{error.message}" }
     end
 
     def shutdown_workers!
-      # Close all pipes first so every worker receives EOF in parallel.
       pending_pids = []
-      @workers.each do |w|
+      @workers.each do |worker|
         begin
-          w.to_worker.close unless w.to_worker.closed?
+          worker.to_worker.close unless worker.to_worker.closed?
         rescue StandardError
           nil
         end
         begin
-          w.from_worker.close unless w.from_worker.closed?
+          worker.from_worker.close unless worker.from_worker.closed?
         rescue StandardError
           nil
         end
-        pending_pids << w.pid if w.pid
+        pending_pids << worker.pid if worker.pid
       end
       @workers.clear
 
@@ -469,7 +456,6 @@ module Hurui
       if kill
         kill_process_group(worker.pid)
       else
-        # Give worker a brief moment to exit cleanly on pipe EOF, then reap.
         reap_pid(worker.pid)
       end
     rescue StandardError

@@ -27,30 +27,27 @@ RSpec.describe Hurui::Schemata do
     index = Hurui::SourceIndex.new(source)
     subjects = Hurui::SubjectExtractor.extract("sample.rb", source, source_index: index)
     counter = [0]
-    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+    muts = subjects.flat_map { |subject| Hurui::Mutator.generate(subject, source, source_index: index, id_counter: counter) }
 
     plan = described_class.build(source: source, subjects: subjects, mutations: muts)
     installed = described_class.install!(plan)
 
     obj = HuruiSchemataSample.new
 
-    # Original behavior when $__hurui_m == 0
     $__hurui_m = 0
     expect(obj.compute(5)).to eq(30)
     expect(HuruiSchemataSample.double(4)).to eq(8)
     expect(HuruiSchemataSample.private_method_defined?(:hidden_add)).to be(true)
     expect(obj.send(:hidden_add, 4)).to eq(5)
 
-    # Last-statement deletion (`a * 2` removed) MUST return `a` (= 15), NOT nil!
-    last_del = muts.find { |m| m.subject_name == "HuruiSchemataSample#compute" && m.operator == :statement_deletion && m.line == 4 }
+    last_del = muts.find { |mutation| mutation.subject_name == "HuruiSchemataSample#compute" && mutation.operator == :statement_deletion && mutation.line == 4 }
     expect(last_del).not_to be_nil
     expect(installed[last_del.id]).to be(true)
 
     $__hurui_m = last_del.id
     expect(obj.compute(5)).to eq(15)
 
-    # Singleton mutation works
-    dbl_mut = muts.find { |m| m.subject_name == "HuruiSchemataSample.double" && m.operator == :arithmetic_operator }
+    dbl_mut = muts.find { |mutation| mutation.subject_name == "HuruiSchemataSample.double" && mutation.operator == :arithmetic_operator }
     expect(installed[dbl_mut.id]).to be(true)
     $__hurui_m = dbl_mut.id
     expect(HuruiSchemataSample.double(4)).to eq(2)
@@ -76,14 +73,13 @@ RSpec.describe Hurui::Schemata do
     Object.class_eval(source)
     index = Hurui::SourceIndex.new(source)
     subjects = Hurui::SubjectExtractor.extract("lv.rb", source, source_index: index)
-    run_subj = subjects.find { |s| s.method_name == "run" }
+    run_subj = subjects.find { |subject| subject.method_name == "run" }
     muts = Hurui::Mutator.generate(run_subj, source, source_index: index)
 
     plan = described_class.build(source: source, subjects: [run_subj], mutations: muts)
-    del_assign = muts.find { |m| m.operator == :statement_deletion && m.line == 7 }
+    del_assign = muts.find { |mutation| mutation.operator == :statement_deletion && mutation.line == 7 }
 
     expect(del_assign).not_to be_nil
-    # Must NOT be in inline schemata; must be in fallback so `val` resolves to method `val` (99), not nil!
     expect(plan.schemata?(del_assign.id)).to be(false)
     fb = plan.fallback_for(del_assign.id)
     expect(fb).not_to be_nil
@@ -97,8 +93,7 @@ RSpec.describe Hurui::Schemata do
     described_class.restore_fallback(fb)
     expect(obj.run).to eq(11)
 
-    # Restoring fallback must preserve compiled Schemata switching for sibling mutations on the same method!
-    arith = muts.find { |m| m.operator == :arithmetic_operator }
+    arith = muts.find { |mutation| mutation.operator == :arithmetic_operator }
     expect(plan.schemata?(arith.id)).to be(true)
     $__hurui_m = arith.id
     expect(obj.run).to eq(9)
@@ -127,7 +122,7 @@ RSpec.describe Hurui::Schemata do
     index = Hurui::SourceIndex.new(source)
     subjects = Hurui::SubjectExtractor.extract("modfunc.rb", source, source_index: index)
     counter = [0]
-    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+    muts = subjects.flat_map { |subject| Hurui::Mutator.generate(subject, source, source_index: index, id_counter: counter) }
 
     plan = described_class.build(source: source, subjects: subjects, mutations: muts)
     installed = described_class.install!(plan)
@@ -136,12 +131,12 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiModuleFuncSample.add(10, 3)).to eq(13)
     expect(HuruiModuleFuncSample.sub(10, 3)).to eq(7)
 
-    add_mut = muts.find { |m| m.subject_name == "HuruiModuleFuncSample#add" && m.operator == :arithmetic_operator }
+    add_mut = muts.find { |mutation| mutation.subject_name == "HuruiModuleFuncSample#add" && mutation.operator == :arithmetic_operator }
     expect(installed[add_mut.id]).to be(true)
     $__hurui_m = add_mut.id
     expect(HuruiModuleFuncSample.add(10, 3)).to eq(7)
 
-    sub_mut = muts.find { |m| m.subject_name == "HuruiModuleFuncSample#sub" && m.operator == :arithmetic_operator }
+    sub_mut = muts.find { |mutation| mutation.subject_name == "HuruiModuleFuncSample#sub" && mutation.operator == :arithmetic_operator }
     expect(installed[sub_mut.id]).to be(true)
     $__hurui_m = sub_mut.id
     expect(HuruiModuleFuncSample.sub(10, 3)).to eq(13)
@@ -181,7 +176,7 @@ RSpec.describe Hurui::Schemata do
     index = Hurui::SourceIndex.new(source)
     subjects = Hurui::SubjectExtractor.extract("nested.rb", source, source_index: index)
     counter = [0]
-    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+    muts = subjects.flat_map { |subject| Hurui::Mutator.generate(subject, source, source_index: index, id_counter: counter) }
 
     plan = described_class.build(source: source, subjects: subjects, mutations: muts)
     installed = described_class.install!(plan)
@@ -193,21 +188,18 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiNestOuter::Inner::Target.build_class(10)).to eq("sib-12")
     expect(obj.fallback_build).to eq("sib-8")
 
-    # Mutated instance method resolves sibling constant `Sibling`
-    inst_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target#build" && m.operator == :arithmetic_operator }
+    inst_mut = muts.find { |mutation| mutation.subject_name == "HuruiNestOuter::Inner::Target#build" && mutation.operator == :arithmetic_operator }
     expect(installed[inst_mut.id]).to be(true)
     $__hurui_m = inst_mut.id
     expect(obj.build(10)).to eq("sib-9")
 
-    # Mutated singleton method resolves sibling constant `Sibling`
-    sing_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target.build_class" && m.operator == :arithmetic_operator }
+    sing_mut = muts.find { |mutation| mutation.subject_name == "HuruiNestOuter::Inner::Target.build_class" && mutation.operator == :arithmetic_operator }
     expect(installed[sing_mut.id]).to be(true)
     $__hurui_m = sing_mut.id
     expect(HuruiNestOuter::Inner::Target.build_class(10)).to eq("sib-8")
 
-    # Fallback mutation (default parameter) also preserves lexical nesting on apply & restore
     $__hurui_m = 0
-    fb_mut = muts.find { |m| m.subject_name == "HuruiNestOuter::Inner::Target#fallback_build" && plan.fallback_for(m.id) }
+    fb_mut = muts.find { |mutation| mutation.subject_name == "HuruiNestOuter::Inner::Target#fallback_build" && plan.fallback_for(mutation.id) }
     expect(fb_mut).not_to be_nil
     fb = plan.fallback_for(fb_mut.id)
     described_class.apply_fallback(fb)
@@ -252,7 +244,7 @@ RSpec.describe Hurui::Schemata do
     Kernel.eval(source, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
     index = Hurui::SourceIndex.new(source)
     subjects = Hurui::SubjectExtractor.extract("concern.rb", source, source_index: index)
-    compute_subj = subjects.find { |s| s.method_name == "compute" }
+    compute_subj = subjects.find { |subject| subject.method_name == "compute" }
     expect(compute_subj.namespace).to eq("HuruiConcernSample::MyConcern::ClassMethods")
 
     muts = Hurui::Mutator.generate(compute_subj, source, source_index: index)
@@ -262,7 +254,7 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 0
     expect(HuruiConcernSample::Host.compute(5)).to eq(15)
 
-    arith = muts.find { |m| m.operator == :arithmetic_operator }
+    arith = muts.find { |mutation| mutation.operator == :arithmetic_operator }
     expect(installed[arith.id]).to be(true)
     $__hurui_m = arith.id
     expect(HuruiConcernSample::Host.compute(5)).to eq(-5)
@@ -314,7 +306,7 @@ RSpec.describe Hurui::Schemata do
     expect(subjects.map(&:name)).not_to include("HuruiStructHolder#endx", "HuruiStructHolder#ignored_method")
 
     counter = [0]
-    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+    muts = subjects.flat_map { |subject| Hurui::Mutator.generate(subject, source, source_index: index, id_counter: counter) }
 
     plan = described_class.build(source: source, subjects: subjects, mutations: muts)
     installed = described_class.install!(plan)
@@ -323,7 +315,7 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiStructHolder::BoxA.new(10, 3).endx).to eq(13)
     expect(HuruiStructHolder::BoxB.new(x: 10, w: 3).endx).to eq(13)
 
-    a_mut = muts.find { |m| m.subject_name == "HuruiStructHolder::BoxA#endx" && m.operator == :arithmetic_operator }
+    a_mut = muts.find { |mutation| mutation.subject_name == "HuruiStructHolder::BoxA#endx" && mutation.operator == :arithmetic_operator }
     expect(installed[a_mut.id]).to be(true)
     $__hurui_m = a_mut.id
     expect(HuruiStructHolder::BoxA.new(10, 3).endx).to eq(7)
@@ -350,7 +342,6 @@ RSpec.describe Hurui::Schemata do
     counter = [10]
     muts = Hurui::Mutator.generate(subj, source, source_index: index, id_counter: counter)
 
-    # Inject a synthetic unparseable mutation to verify per-mutation fallback isolation
     bad_mut = Hurui::Mutation.new(
       id: 9999,
       file_path: "guard.rb",
@@ -374,7 +365,6 @@ RSpec.describe Hurui::Schemata do
     installed = described_class.install!(plan)
     obj = HuruiGuardSample.new
 
-    # Works when $__hurui_m is 0, nil, or out-of-range (another method's ID)
     $__hurui_m = 0
     expect(obj.multi(4)).to eq(7)
     $__hurui_m = nil
@@ -382,8 +372,7 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 500
     expect(obj.multi(4)).to eq(7)
 
-    # Activates mutations within range (`b - 3` -> `b + 3`, so 10 + 3 == 13)
-    sub_mut = muts.find { |m| m.operator == :arithmetic_operator && m.line == 5 }
+    sub_mut = muts.find { |mutation| mutation.operator == :arithmetic_operator && mutation.line == 5 }
     expect(installed[sub_mut.id]).to be(true)
     $__hurui_m = sub_mut.id
     expect(obj.multi(4)).to eq(13)

@@ -47,8 +47,8 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
                           "Billing::Invoice.active?",
                           "Billing::Invoice#secret_helper"
                         ])
-    expect(subjects.find { |s| s.name == "Billing::Invoice#secret_helper" }.visibility).to eq(:private)
-    expect(subjects.find { |s| s.name == "Billing::Invoice.active?" }.singleton?).to be(true)
+    expect(subjects.find { |subject| subject.name == "Billing::Invoice#secret_helper" }.visibility).to eq(:private)
+    expect(subjects.find { |subject| subject.name == "Billing::Invoice.active?" }.singleton?).to be(true)
   end
 
   it "generates thorough default mutations and a smaller light profile" do
@@ -70,7 +70,7 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
 
     line_only = Hurui::Mutator.generate(tier, source, source_index: index, line_ranges: [8..8])
     expect(line_only).not_to be_empty
-    expect(line_only.all? { |m| m.line == 8 || m.end_line == 8 }).to be(true)
+    expect(line_only.all? { |mutation| mutation.line == 8 || mutation.end_line == 8 }).to be(true)
   end
 
   it "emits a method_body_raise probe mutation when probe_first is enabled" do
@@ -83,9 +83,9 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     subjects.each do |subj|
       [false, true].each do |light|
         muts = Hurui::Mutator.generate(subj, source, source_index: index, light: light, probe_first: true)
-        muts.each do |m|
-          mutated_src = m.apply_to(source)
-          expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{m.operator} at line #{m.line}: #{m.replacement.inspect}"
+        muts.each do |mutation|
+          mutated_src = mutation.apply_to(source)
+          expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{mutation.operator} at line #{mutation.line}: #{mutation.replacement.inspect}"
         end
       end
     end
@@ -106,9 +106,9 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     subj = Hurui::SubjectExtractor.extract("sql_runner.rb", heredoc_src, source_index: h_index).first
     muts = Hurui::Mutator.generate(subj, heredoc_src, source_index: h_index, probe_first: true)
 
-    muts.each do |m|
-      mutated_src = m.apply_to(heredoc_src)
-      expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{m.operator}: #{m.replacement.inspect}"
+    muts.each do |mutation|
+      mutated_src = mutation.apply_to(heredoc_src)
+      expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{mutation.operator}: #{mutation.replacement.inspect}"
     end
   end
 end

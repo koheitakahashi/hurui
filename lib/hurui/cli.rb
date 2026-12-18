@@ -30,8 +30,8 @@ module Hurui
         @stderr.puts "Unknown command: #{command}"
         2
       end
-    rescue OptionParser::ParseError, Hurui::Error => e
-      @stderr.puts "hurui: #{e.message}"
+    rescue OptionParser::ParseError, Hurui::Error => error
+      @stderr.puts "hurui: #{error.message}"
       2
     end
 
@@ -86,12 +86,12 @@ module Hurui
       subjects = Runner.new(config: config, stderr: @stderr).extract_subjects
       if config.json?
         require "json"
-        @stdout.puts JSON.pretty_generate(subjects.map { |s|
-          { name: s.name, file: s.file_path, start_line: s.start_line, end_line: s.end_line, visibility: s.visibility }
+        @stdout.puts JSON.pretty_generate(subjects.map { |subject|
+          { name: subject.name, file: subject.file_path, start_line: subject.start_line, end_line: subject.end_line, visibility: subject.visibility }
         })
       else
-        subjects.each do |s|
-          @stdout.puts "#{s.name} (#{s.file_path}:#{s.start_line}-#{s.end_line})"
+        subjects.each do |subject|
+          @stdout.puts "#{subject.name} (#{subject.file_path}:#{subject.start_line}-#{subject.end_line})"
         end
         @stdout.puts "Total: #{subjects.length} subjects" unless config.quiet?
       end
@@ -150,58 +150,60 @@ module Hurui
       spec_files = []
       exclude_patterns = []
 
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: hurui [run|subjects|init|version] [options] [files...]"
-        o.separator ""
-        o.separator "Line-range targeting: app/models/order.rb:15-30, app/models/order.rb:15"
-        o.separator ""
-        o.separator "Options:"
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: hurui [run|subjects|init|version] [options] [files...]"
+        opts.separator ""
+        opts.separator "Line-range targeting: app/models/order.rb:15-30, app/models/order.rb:15"
+        opts.separator ""
+        opts.separator "Options:"
 
-        o.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |v| opts_hash[:config_file] = v }
-        o.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto P-cores)") { |v| opts_hash[:jobs] = v }
-        o.on("-t", "--timeout SEC", Float, "Per-mutation timeout in seconds") { |v| opts_hash[:timeout] = v }
-        o.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |v| opts_hash[:timeout_factor] = v }
-        o.on("--timeout-floor SEC", Float, "Adaptive timeout floor (default: 10)") { |v| opts_hash[:timeout_floor] = v }
-        o.on("--timeout-ceiling SEC", Float, "Adaptive timeout ceiling (default: 60)") { |v| opts_hash[:timeout_ceiling] = v }
+        opts.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |value| opts_hash[:config_file] = value }
+        opts.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto P-cores)") { |value| opts_hash[:jobs] = value }
+        opts.on("-t", "--timeout SEC", Float, "Per-mutation timeout in seconds") { |value| opts_hash[:timeout] = value }
+        opts.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |value| opts_hash[:timeout_factor] = value }
+        opts.on("--timeout-floor SEC", Float, "Adaptive timeout floor (default: 10)") { |value| opts_hash[:timeout_floor] = value }
+        opts.on("--timeout-ceiling SEC", Float, "Adaptive timeout ceiling (default: 60)") { |value| opts_hash[:timeout_ceiling] = value }
 
-        o.on("-f", "--format FMT", "Output format: text, json, html, github") { |v| opts_hash[:format] = v.to_sym }
-        o.on("--output FILE", "Write report to FILE instead of stdout") { |v| opts_hash[:output] = v }
-        o.on("--min-score FLOAT", Float, "Minimum mutation score (0.0..1.0) to pass") { |v| opts_hash[:min_score] = v }
-        o.on("--fail-fast [N]", Integer, "Stop after N surviving mutants (default: 1)") { |v| opts_hash[:fail_fast] = v || 1 }
+        opts.on("-f", "--format FMT", "Output format: text, json, html, github") { |value| opts_hash[:format] = value.to_sym }
+        opts.on("--output FILE", "Write report to FILE instead of stdout") { |value| opts_hash[:output] = value }
+        opts.on("--min-score FLOAT", Float, "Minimum mutation score (0.0..1.0) to pass") { |value| opts_hash[:min_score] = value }
+        opts.on("--fail-fast [N]", Integer, "Stop after N surviving mutants (default: 1)") { |value| opts_hash[:fail_fast] = value || 1 }
 
-        o.on("--since REF", "Mutate only lines changed since Git REF (e.g. origin/main)") { |v| opts_hash[:since] = v }
-        o.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |v| exclude_patterns.concat(v) }
-        o.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob)") { |v| opts_hash[:target] = v }
-        o.on("--spec FILES", Array, "Explicit RSpec files (comma-separated; repeatable)") { |v| spec_files.concat(v) }
-        o.on("--spec-dir DIR", "Include all *_spec.rb under DIR") { |v| spec_files << v }
-        o.on("--spec-pattern GLOB", "Filter resolved spec files by glob") { |v| opts_hash[:spec_pattern] = v }
-        o.on("--fallback-full-suite", "Fall back to all spec/**/*_spec.rb when unresolved") { opts_hash[:fallback_to_full_suite] = true }
+        opts.on("--since REF", "Mutate only lines changed since Git REF (e.g. origin/main)") { |value| opts_hash[:since] = value }
+        opts.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |value| exclude_patterns.concat(value) }
+        opts.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob)") { |value| opts_hash[:target] = value }
+        opts.on("--spec FILES", Array, "Explicit RSpec files (comma-separated; repeatable)") { |value| spec_files.concat(value) }
+        opts.on("--spec-dir DIR", "Include all *_spec.rb under DIR") { |value| spec_files << value }
+        opts.on("--spec-pattern GLOB", "Filter resolved spec files by glob") { |value| opts_hash[:spec_pattern] = value }
+        opts.on("--fallback-full-suite", "Fall back to all spec/**/*_spec.rb when unresolved") { opts_hash[:fallback_to_full_suite] = true }
 
-        o.on("--profile NAME", "Operator profile: default, light") { |v| opts_hash[:profile] = v.to_sym }
-        o.on("--light", "Shortcut for --profile light (smaller, low-noise operator set)") { opts_hash[:profile] = :light }
-        o.on("--skip-sites LIST", Array, "Skip noisy sites: logging,debug_output,error_messages,requires") { |v| opts_hash[:skip_sites] = v }
-        o.on("--skip-heredoc-literals", "Skip string mutations inside heredocs") { opts_hash[:skip_heredoc_literals] = true }
-        o.on("--[no-]skip-uncovered", "Skip uncovered lines without executing specs (default: on)") { |v| opts_hash[:skip_uncovered] = v }
-        o.on("--[no-]probe-first", "Run method-body raise probe first to skip untested methods") { |v| opts_hash[:probe_first] = v }
-        o.on("--[no-]incremental", "Cache per-method verdicts under .hurui/cache") { |v| opts_hash[:incremental] = v }
-        o.on("--[no-]baseline", "Run baseline check before mutating (default: on)") { |v| opts_hash[:baseline] = v }
-        o.on("--[no-]stop-on-kill", "Stop testing a mutation on first failing example (default: on)") { |v| opts_hash[:stop_on_kill] = v }
+        opts.on("--profile NAME", "Operator profile: default, light") { |value| opts_hash[:profile] = value.to_sym }
+        opts.on("--light", "Shortcut for --profile light (smaller, low-noise operator set)") { opts_hash[:profile] = :light }
+        opts.on("--skip-sites LIST", Array, "Skip noisy sites: logging,debug_output,error_messages,requires") { |value| opts_hash[:skip_sites] = value }
+        opts.on("--skip-heredoc-literals", "Skip string mutations inside heredocs") { opts_hash[:skip_heredoc_literals] = true }
+        opts.on("--[no-]skip-uncovered", "Skip uncovered lines without executing specs (default: on)") { |value| opts_hash[:skip_uncovered] = value }
+        opts.on("--[no-]probe-first", "Run method-body raise probe first to skip untested methods") { |value| opts_hash[:probe_first] = value }
+        opts.on("--[no-]incremental", "Cache per-method verdicts under .hurui/cache") { |value| opts_hash[:incremental] = value }
+        opts.on("--[no-]baseline", "Run baseline check before mutating (default: on)") { |value| opts_hash[:baseline] = value }
+        opts.on("--[no-]stop-on-kill", "Stop testing a mutation on first failing example (default: on)") { |value| opts_hash[:stop_on_kill] = value }
 
-        o.on("--preload FILE", "Preload helper before forking (auto-detects rails_helper/spec_helper)") { |v| opts_hash[:preload] = v }
-        o.on("--no-preload", "Disable preload") { opts_hash[:preload] = false }
-        o.on("--[no-]copy-worker-databases", "Give each worker an isolated DB clone (SQLite/PostgreSQL/MySQL; default: on)") { |v| opts_hash[:copy_worker_databases] = v }
+        opts.on("--preload FILE", "Preload helper before forking (auto-detects rails_helper/spec_helper)") { |value| opts_hash[:preload] = value }
+        opts.on("--no-preload", "Disable preload") { opts_hash[:preload] = false }
+        opts.on("--[no-]copy-worker-databases", "Give each worker an isolated DB clone (SQLite/PostgreSQL/MySQL; default: on)") do |enabled|
+          opts_hash[:copy_worker_databases] = enabled
+        end
 
-        o.on("--suggest-tests", "Include RSpec test suggestions for surviving/uncovered mutations") { opts_hash[:suggest_tests] = true }
-        o.on("--no-progress", "Disable progress indicator") { opts_hash[:progress] = false }
-        o.on("--stdin", "Read target file paths from stdin") { read_stdin = true }
-        o.on("-v", "--verbose", "Include killed mutations in JSON output") { opts_hash[:verbose] = true }
-        o.on("-q", "--quiet", "Suppress non-error text output") { opts_hash[:quiet] = true }
-        o.on("--version", "Show version") do
+        opts.on("--suggest-tests", "Include RSpec test suggestions for surviving/uncovered mutations") { opts_hash[:suggest_tests] = true }
+        opts.on("--no-progress", "Disable progress indicator") { opts_hash[:progress] = false }
+        opts.on("--stdin", "Read target file paths from stdin") { read_stdin = true }
+        opts.on("-v", "--verbose", "Include killed mutations in JSON output") { opts_hash[:verbose] = true }
+        opts.on("-q", "--quiet", "Suppress non-error text output") { opts_hash[:quiet] = true }
+        opts.on("--version", "Show version") do
           @stdout.puts "hurui #{Hurui::VERSION}"
           exit 0
         end
-        o.on("-h", "--help", "Show this help") do
-          @stdout.puts o
+        opts.on("-h", "--help", "Show this help") do
+          @stdout.puts opts
           exit 0
         end
       end

@@ -134,10 +134,10 @@ module Hurui
       private
 
       def render_card(res, report)
-        m = res.mutation
-        idx = report.source_indices[m.file_path]
+        mutation = res.mutation
+        idx = report.source_indices[mutation.file_path]
         diff_html = if idx
-                      m.diff(idx).each_line(chomp: true).map do |line|
+                      mutation.diff(idx).each_line(chomp: true).map do |line|
                         escaped = CGI.escapeHTML(line)
                         if line.start_with?("- ")
                           "<span class=\"diff-del\">#{escaped}</span>"
@@ -159,20 +159,20 @@ module Hurui
         meta_html = meta_parts.empty? ? "" : "<div class=\"meta\">#{meta_parts.join(" &middot; ")}</div>"
 
         suggestion_html = if @config.suggest_tests? && (res.survived? || res.uncovered?)
-                            "<pre class=\"suggestion\">#{CGI.escapeHTML(Suggestion.for(m))}</pre>"
+                            "<pre class=\"suggestion\">#{CGI.escapeHTML(Suggestion.for(mutation))}</pre>"
                           else
                             ""
                           end
 
-        search_key = CGI.escapeHTML("#{m.file_path} #{m.subject_name} #{m.operator} #{res.status}".downcase)
+        search_key = CGI.escapeHTML("#{mutation.file_path} #{mutation.subject_name} #{mutation.operator} #{res.status}".downcase)
 
         <<~CARD
           <article class="card" data-status="#{res.status}" data-search="#{search_key}">
             <div class="card-head">
               <span class="pill pill-#{res.status}">#{res.status}</span>
-              <span class="subj">#{CGI.escapeHTML(m.subject_name)}</span>
-              <span class="loc">#{CGI.escapeHTML(m.location)}</span>
-              <span class="op">#{CGI.escapeHTML(m.operator.to_s)}</span>
+              <span class="subj">#{CGI.escapeHTML(mutation.subject_name)}</span>
+              <span class="loc">#{CGI.escapeHTML(mutation.location)}</span>
+              <span class="op">#{CGI.escapeHTML(mutation.operator.to_s)}</span>
             </div>
             <pre class="diff">#{diff_html}</pre>
             #{meta_html}

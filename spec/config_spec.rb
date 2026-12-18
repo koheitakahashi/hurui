@@ -69,8 +69,8 @@ RSpec.describe Hurui::Config do
       end
     RUBY
     subjects = Hurui::SubjectExtractor.extract("app/services/billing/invoice.rb", source)
-    inst = subjects.find { |s| s.method_name == "total" }
-    sing = subjects.find { |s| s.method_name == "build" }
+    inst = subjects.find { |subject| subject.method_name == "total" }
+    sing = subjects.find { |subject| subject.method_name == "build" }
 
     expect(described_class.new(skip_config_file: true, target: "Billing::Invoice#total").subject_matches_target?(inst)).to be(true)
     expect(described_class.new(skip_config_file: true, target: "Billing::Invoice#total").subject_matches_target?(sing)).to be(false)
