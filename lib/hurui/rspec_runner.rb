@@ -54,6 +54,11 @@ module Hurui
       # are instrumented when required/autoloaded.
       start_coverage!
 
+      %w[lib spec].each do |dir|
+        abs = File.expand_path(dir)
+        $LOAD_PATH.unshift(abs) if File.directory?(abs) && !$LOAD_PATH.include?(abs)
+      end
+
       require "rspec/core"
 
       preload = @config.effective_preload
