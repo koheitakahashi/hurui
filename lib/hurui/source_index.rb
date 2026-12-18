@@ -33,11 +33,7 @@ module Hurui
       region_end = @line_starts[last_line] || @source.bytesize
 
       orig_region = @source.byteslice(region_start, region_end - region_start)
-      rel_offset = offset - region_start
-      mut_region = +""
-      mut_region << orig_region.byteslice(0, rel_offset)
-      mut_region << replacement
-      mut_region << orig_region.byteslice(rel_offset + length, orig_region.bytesize - rel_offset - length)
+      mut_region = SourceSplice.apply(orig_region, offset - region_start, length, replacement)
 
       lines = []
       orig_region.each_line(chomp: true) { |line| lines << "- #{line}" }

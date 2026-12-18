@@ -88,6 +88,21 @@ RSpec.describe Hurui::CLI do
         expect(described_class.new(%w[cache clear -c custom.yml], stdout: out_cfg).run).to eq(0)
         expect(out_cfg.string).to include("Cleared 1 cached file(s) from tmp/yaml_cache")
         expect(Dir.glob("tmp/yaml_cache/*.json")).to be_empty
+
+        FileUtils.mkdir_p("tmp/prune_cache")
+        3.times do |idx|
+          path = "tmp/prune_cache/entry_#{idx}.json"
+          File.write(path, "{}")
+          File.utime(Time.now - (100 - idx), Time.now - (100 - idx), path)
+        end
+        out_prune = StringIO.new
+        expect(described_class.new(%w[cache prune --cache-dir tmp/prune_cache --max-entries 1], stdout: out_prune).run).to eq(0)
+        expect(out_prune.string).to include("Pruned 2 cached file(s)")
+        expect(Dir.glob("tmp/prune_cache/*.json")).to eq(["tmp/prune_cache/entry_2.json"])
+
+        err_prune_zero = StringIO.new
+        expect(described_class.new(%w[cache prune --cache-dir tmp/prune_cache --max-entries 0], stderr: err_prune_zero).run).to eq(2)
+        expect(err_prune_zero.string).to include("Invalid max_entries")
       end
     end
   end

@@ -3,6 +3,7 @@
 require "digest"
 require "fileutils"
 require "json"
+require "securerandom"
 
 module Hurui
   # Per-subject incremental verdict cache keyed by method source + spec files + config fingerprint.
@@ -11,11 +12,13 @@ module Hurui
   # @api public
   class Cache
     CACHE_SCHEMA_VERSION = 2
+    DEFAULT_MAX_ENTRIES = 2000
 
-    def initialize(dir:, config:, logger: nil)
+    def initialize(dir:, config:, logger: nil, max_entries: DEFAULT_MAX_ENTRIES)
       @dir = config.resolve_in_root(dir)
       @root = config.root
       @logger = logger || Logger.new(debug: config.debug?, quiet: config.quiet?)
+      @max_entries = max_entries
       @config_fingerprint = build_config_fingerprint(config)
     end
 
@@ -71,10 +74,11 @@ module Hurui
         version: Hurui::VERSION,
         entries: results.map { |res| serialize_entry(res, subject_start_offset) }
       }
-      tmp = "#{cache_path(key)}.tmp.#{Process.pid}"
+      tmp = "#{cache_path(key)}.tmp.#{Process.pid}.#{SecureRandom.hex(4)}"
       File.write(tmp, JSON.generate(payload))
       File.rename(tmp, cache_path(key))
     rescue StandardError => error
+      FileUtils.rm_f(tmp) if tmp
       @logger.debug("Cache store failed for #{key}: #{error.class}: #{error.message}")
       nil
     end
@@ -85,6 +89,25 @@ module Hurui
       files = Dir.glob(File.join(@dir, "*.json"))
       files.each { |file| FileUtils.rm_f(file) }
       files.length
+    end
+
+    # Prunes oldest cached verdict files when the cache exceeds `max_entries`.
+    def prune!(max_entries: @max_entries)
+      return 0 unless max_entries&.positive? && Dir.exist?(@dir)
+
+      files = Dir.glob(File.join(@dir, "*.json"))
+      return 0 if files.length <= max_entries
+
+      stamped = files.filter_map do |file|
+        [file, File.mtime(file)]
+      rescue Errno::ENOENT
+        nil
+      end
+      return 0 if stamped.length <= max_entries
+
+      overflow = stamped.sort_by(&:last).first(stamped.length - max_entries).map(&:first)
+      overflow.each { |file| FileUtils.rm_f(file) }
+      overflow.length
     end
 
     private
@@ -131,9 +154,7 @@ module Hurui
     end
 
     def resolve_in_root(path)
-      return path if @root.nil? || File.absolute_path?(path)
-
-      File.join(@root, path)
+      PathUtils.resolve_in_root(path, root: @root)
     end
 
     def cache_path(key)

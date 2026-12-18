@@ -58,6 +58,7 @@ module Hurui
       return nil unless kind
 
       log = logger || Logger.new(io: stderr, debug: config&.debug? || false, quiet: config&.quiet? || false)
+      warn_if_multiple_databases!(log)
 
       return build_test_env_plan(kind, cfg, worker_count) if database_yml_uses_test_env_number?
 
@@ -110,7 +111,7 @@ module Hurui
 
       return unless plan&.adapter_kind == :sqlite
 
-      Adapters::Sqlite.apply_worker_pragmas(isolated_clone: worker_index.positive? && !plan.uses_test_env_number, logger: logger)
+      Adapters::Sqlite.apply_worker_pragmas(isolated_clone: !plan.uses_test_env_number, logger: logger)
     end
 
     def cleanup(plan, config: nil, stderr: $stderr, logger: nil)
@@ -144,6 +145,23 @@ module Hurui
       elsif ::ActiveRecord::Base.respond_to?(:connection_config)
         ::ActiveRecord::Base.connection_config
       end
+    rescue StandardError
+      nil
+    end
+
+    def warn_if_multiple_databases!(logger)
+      handler = ::ActiveRecord::Base.connection_handler
+      dbs = []
+      each_pool(handler) do |pool|
+        db_name = pool.respond_to?(:db_config) ? pool.db_config&.database : nil
+        dbs << db_name if db_name
+      end
+      return if dbs.uniq.length <= 1
+
+      logger&.warn(
+        "Multiple ActiveRecord databases detected (#{dbs.uniq.join(", ")}); " \
+        "Hurui automatically clones only the primary database. Use TEST_ENV_NUMBER in database.yml for full multi-DB isolation."
+      )
     rescue StandardError
       nil
     end

@@ -96,29 +96,17 @@ module Hurui
       end
     end
 
-    def resolve_in_root(path)
-      return path if @root.nil? || File.absolute_path?(path)
-
-      File.join(@root, path)
-    end
-
-    def relative_to_root(path)
-      return normalize_path(path) if @root.nil?
-
-      prefix = "#{@root.chomp("/")}/"
-      normalize_path(path.delete_prefix(prefix))
-    end
+    def resolve_in_root(path) = PathUtils.resolve_in_root(path, root: @root)
+    def relative_to_root(path) = PathUtils.relative_to_root(path, root: @root)
 
     def merge_line_ranges(base, extra)
-      merged = base.transform_keys { |key| normalize_path(key.to_s) }
+      merged = base.transform_keys { |key| normalize_path(key) }
       extra.each do |key, val|
         merged[key] = (merged[key] || []) + val
       end
       merged
     end
 
-    def normalize_path(path)
-      path.delete_prefix("./")
-    end
+    def normalize_path(path) = PathUtils.normalize(path)
   end
 end

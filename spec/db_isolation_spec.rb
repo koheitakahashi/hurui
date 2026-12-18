@@ -70,10 +70,11 @@ RSpec.describe Hurui::DbIsolation do
 
         plan = described_class.prepare_sqlite_clones({ adapter: "sqlite3", database: "db/engine_test.sqlite3" }, 3, "abcd")
         expect(plan).not_to be_nil
-        expect(plan.slot_configs[0][:database]).to eq(File.expand_path(sqlite_file))
+        expect(plan.slot_configs[0][:database]).to start_with("/")
+        expect(plan.slot_configs[0][:database]).not_to eq(File.expand_path(sqlite_file))
         expect(plan.slot_configs[1][:database]).to start_with("/")
         expect(plan.slot_configs[2][:database]).to start_with("/")
-        expect(plan.sqlite_files.length).to eq(2)
+        expect(plan.sqlite_files.length).to eq(3)
         expect(plan.sqlite_files.all? { |path| File.exist?(path) }).to be(true)
 
         described_class.cleanup(plan)
@@ -159,7 +160,28 @@ RSpec.describe Hurui::DbIsolation do
 
     plan = Hurui::DbIsolation::Adapters::Mysql.prepare({ adapter: "mysql2", database: "app_test" }, 2, "deadbeef")
     expect(plan).to be_nil
-    expect(executed.any? { |sql| sql.start_with?("CREATE DATABASE `app_test_h_deadbeef_w1`") }).to be(true)
-    expect(executed.count { |sql| sql == "DROP DATABASE IF EXISTS `app_test_h_deadbeef_w1`" }).to eq(2)
+    expect(executed.any? { |sql| sql.start_with?("CREATE DATABASE `app_test_h_deadbeef_w0`") }).to be(true)
+    expect(executed.count { |sql| sql == "DROP DATABASE IF EXISTS `app_test_h_deadbeef_w0`" }).to eq(2)
+  end
+
+  it "warns when multiple distinct ActiveRecord databases are configured" do
+    require "stringio"
+    err_io = StringIO.new
+    logger = Hurui::Logger.new(io: err_io)
+
+    pool_a = Struct.new(:db_config).new(Struct.new(:database).new("primary_test"))
+    pool_b = Struct.new(:db_config).new(Struct.new(:database).new("analytics_test"))
+    fake_handler = Object.new
+    fake_handler.define_singleton_method(:connection_pool_list) { |*_args| [pool_a, pool_b] }
+    fake_ar = Module.new
+    fake_base = Module.new
+    fake_base.define_singleton_method(:connection_handler) { fake_handler }
+    fake_ar.const_set(:Base, fake_base)
+    stub_const("ActiveRecord", fake_ar)
+
+    described_class.warn_if_multiple_databases!(logger)
+    expect(err_io.string).to include("Multiple ActiveRecord databases detected")
+    expect(err_io.string).to include("primary_test")
+    expect(err_io.string).to include("analytics_test")
   end
 end

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "io/wait"
+
 module Hurui
   # Clean, Rails-compatible in-memory RSpec executor.
   #
@@ -15,7 +17,7 @@ module Hurui
       @config = config
       @logger = logger || Logger.new(debug: config.debug?, quiet: config.quiet?)
       @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
-      @executor = Rspec::ExampleExecutor.new
+      @executor = Rspec::ExampleExecutor.new(logger: @logger)
       @entries = []
       @entries_by_spec = Hash.new { |hash, key| hash[key] = [] }
       @entries_by_id = {}
@@ -70,7 +72,7 @@ module Hurui
     end
 
     def run_baseline_isolated(target_files:)
-      ensure_fork_supported!
+      Platform.ensure_fork_supported!
       DbIsolation.before_fork(logger: @logger)
       r_io, w_io = IO.pipe
       r_io.binmode
@@ -78,16 +80,14 @@ module Hurui
 
       pid = fork_baseline_child(r_io, w_io, target_files)
       w_io.close
-      payload = IPC.read_frame(r_io)
-      r_io.close
-      begin
-        Process.waitpid(pid)
-      rescue StandardError
-        nil
-      end
+      payload = read_baseline_payload_with_timeout(r_io, pid)
       @coverage.suspend!
 
       apply_baseline_payload(payload)
+    ensure
+      r_io.close if r_io && !r_io.closed?
+      w_io.close if w_io && !w_io.closed?
+      reap_or_kill_child(pid) if pid
     end
 
     def run_baseline(target_files:) # rubocop:disable Naming/PredicateMethod
@@ -169,15 +169,39 @@ module Hurui
       require File.expand_path(preload) if preload && File.exist?(preload)
     end
 
-    def ensure_fork_supported!
-      return if Process.respond_to?(:fork)
+    def baseline_timeout_sec
+      [@config.timeout_ceiling * 4.0, 300.0].max
+    end
 
-      raise UnsupportedPlatformError,
-            "Hurui requires POSIX Process.fork (Linux/macOS); current platform (#{RUBY_PLATFORM}) is not supported."
+    def read_baseline_payload_with_timeout(r_io, pid)
+      ready = r_io.wait_readable(baseline_timeout_sec)
+      if ready.nil?
+        reap_or_kill_child(pid, force: true)
+        return {
+          ok: false,
+          baseline_duration: baseline_timeout_sec,
+          baseline_failures: [{ id: "baseline", error: "Baseline timed out after #{baseline_timeout_sec.round(1)}s" }],
+          example_durations: [],
+          line_coverage: {},
+          instrumented_lines: {},
+          coverage_available: false
+        }
+      end
+
+      IPC.read_frame(r_io)
+    end
+
+    def reap_or_kill_child(pid, force: false)
+      return unless pid
+      return Platform.kill_process_group(pid) if force
+      return if Platform.wait_for_exit(pid, timeout: 0.3)
+
+      Platform.kill_process_group(pid)
     end
 
     def fork_baseline_child(r_io, w_io, target_files)
       Process.fork do
+        Process.setpgrp
         r_io.close
         DbIsolation.after_fork(worker_index: 0, total_workers: 1, logger: @logger)
         ok = run_baseline(target_files: target_files)

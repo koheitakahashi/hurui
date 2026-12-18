@@ -35,4 +35,29 @@ RSpec.describe Hurui::SourceIndex do
     diff = index.splice_diff(plus_off, 1, "-")
     expect(diff).to eq("-     a + b\n+     a - b")
   end
+
+  it "preserves non-UTF-8 source encodings across file reading, diffs, and multi-statement Schemata compilation" do
+    require "tmpdir"
+    euc_src = "# encoding: EUC-JP\nclass EucGreeter\n  def greet(flag)\n    prefix = flag ? \"こんにちは\" : \"こんばんは\"\n    prefix + \"!\"\n  end\nend\n".encode(Encoding::EUC_JP)
+    euc_index = described_class.new(euc_src)
+    str_off = euc_src.byteindex('"')
+    str_len = euc_src.byteslice(str_off..).byteindex('"', 1) + 1
+    diff = euc_index.splice_diff(str_off, str_len, '""')
+    expect(diff.encoding).to eq(Encoding::EUC_JP)
+    expect(diff).to include('""'.encode(Encoding::EUC_JP))
+
+    subjects = Hurui::SubjectExtractor.extract("lib/euc_greeter.rb", euc_src, source_index: euc_index)
+    muts = Hurui::Mutator.generate(subjects.first, euc_src, source_index: euc_index)
+    plan = Hurui::Schemata.build(source: euc_src, subjects: subjects, mutations: muts)
+    expect(plan.compiled_methods).not_to be_empty
+    expect(plan.compiled_methods.first.source.encoding).to eq(Encoding::EUC_JP)
+
+    Dir.mktmpdir do |dir|
+      file_path = File.join(dir, "euc_greeter.rb")
+      File.binwrite(file_path, euc_src)
+      read_back = Hurui::SourceSplice.read_ruby_file(file_path)
+      expect(read_back.encoding).to eq(Encoding::EUC_JP)
+      expect(Hurui.subjects(file_path).map(&:name)).to eq(["EucGreeter#greet"])
+    end
+  end
 end

@@ -275,9 +275,7 @@ module Hurui
     end
 
     def resolve_in_root(path)
-      return path if @root.nil? || path.nil? || File.absolute_path?(path)
-
-      File.join(@root, path)
+      PathUtils.resolve_in_root(path, root: @root)
     end
 
     private

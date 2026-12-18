@@ -104,7 +104,7 @@ module Hurui
       end
 
       def normalize_path(path)
-        path.delete_prefix("./")
+        PathUtils.normalize(path)
       end
 
       def match_single_target?(subject, expr)

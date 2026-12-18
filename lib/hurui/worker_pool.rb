@@ -187,7 +187,9 @@ module Hurui
       end
     end
 
-    def batch_timeout_for(count) = @timeout_sec * [count, 1].max
+    # Caps per-batch timeout multiplier at 3x so a single infinite loop inside a large batch
+    # cannot stall a worker for 16x timeout_sec before splitting and retrying individually.
+    def batch_timeout_for(count) = @timeout_sec * count.clamp(1, 3)
 
     def dequeue_batch(queue, max_size, worker_count)
       first = queue.shift

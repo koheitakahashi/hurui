@@ -56,7 +56,8 @@ module Hurui
           @stdout.puts JSON.pretty_generate(entries)
         else
           entries.each do |entry|
-            @stdout.puts format("%-28<name>s [%<kind>s] (%<profiles>s)", name: entry[:name], kind: entry[:kind], profiles: entry[:profiles].join(", "))
+            desc = entry[:description].empty? ? "" : " — #{entry[:description]}"
+            @stdout.puts format("%-28<name>s [%<kind>s] (%<profiles>s)%<desc>s", name: entry[:name], kind: entry[:kind], profiles: entry[:profiles].join(", "), desc: desc)
           end
           @stdout.puts "Total: #{entries.length} operators" unless config.quiet?
         end
@@ -67,8 +68,9 @@ module Hurui
         list = Mutator::Operators.names.map do |op_name|
           is_custom = custom_keys.include?(op_name)
           in_light = is_custom || !Mutator::Operators::LIGHT_EXCLUDED.include?(op_name)
+          spec = Mutator::Operators.spec_for(op_name)
           profiles = in_light ? %w[default light] : %w[default]
-          { name: op_name.to_s, kind: is_custom ? "custom" : "builtin", profiles: profiles }
+          { name: op_name.to_s, kind: is_custom ? "custom" : "builtin", profiles: profiles, description: spec ? spec.description : "" }
         end
 
         config.light? ? list.select { |entry| entry[:profiles].include?("light") } : list

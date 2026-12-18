@@ -42,13 +42,13 @@ module Hurui
                          Dir.mktmpdir("hurui_db_")
                        end
 
-          slot_configs = { 0 => cfg.merge(database: db_path) }
+          slot_configs = {}
           sqlite_files = []
           wal_src = "#{db_path}-wal"
           shm_src = "#{db_path}-shm"
           copy_wal = File.exist?(wal_src) && File.size(wal_src).positive?
 
-          (1...worker_count).each do |slot|
+          worker_count.times do |slot|
             worker_db = File.join(target_dir, "hurui_#{token}_w#{slot}.sqlite3")
             fast_copy_file(db_path, worker_db)
             if copy_wal

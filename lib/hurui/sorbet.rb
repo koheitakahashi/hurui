@@ -52,6 +52,8 @@ module Hurui
       elsif defined?(::T::Private::Methods::CallValidation)
         wrapped = T::Private::Methods::CallValidation.wrap_method_if_needed(target_mod, sig, new_method)
         register_signature(wrapped, sig, logger: logger)
+      else
+        logger&.warn("Unsupported sorbet-runtime version: could not rewrap signature for #{target_mod}##{method_sym}")
       end
     rescue StandardError => error
       logger&.warn("Sorbet signature rewrap failed for #{target_mod}##{method_sym}: #{error.class}: #{error.message}")

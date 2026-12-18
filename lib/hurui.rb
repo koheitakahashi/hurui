@@ -43,6 +43,10 @@ module Hurui
 
   autoload :IPC,              File.expand_path("hurui/ipc", __dir__)
   autoload :Logger,           File.expand_path("hurui/logger", __dir__)
+  autoload :PathUtils,        File.expand_path("hurui/path_utils", __dir__)
+  autoload :Platform,         File.expand_path("hurui/platform", __dir__)
+  autoload :Planner,          File.expand_path("hurui/planner", __dir__)
+  autoload :SourceSplice,     File.expand_path("hurui/source_splice", __dir__)
   autoload :GitDiff,          File.expand_path("hurui/git_diff", __dir__)
   autoload :SourceIndex,      File.expand_path("hurui/source_index", __dir__)
   autoload :SubjectExtractor, File.expand_path("hurui/subject_extractor", __dir__)

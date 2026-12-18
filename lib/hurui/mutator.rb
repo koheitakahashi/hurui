@@ -181,15 +181,11 @@ module Hurui
       return true if !@may_contain_heredoc && SAFE_SYNTAX_OPERATORS.key?(operator)
 
       @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
-      rel_off = offset - @def_start
-      mut_def = +""
-      mut_def << @def_slice.byteslice(0, rel_off)
-      mut_def << replacement
-      mut_def << @def_slice.byteslice(rel_off + length, @def_slice.bytesize - rel_off - length)
+      mut_def = SourceSplice.apply(@def_slice, offset - @def_start, length, replacement)
 
       body_hash = mut_def.hash
       return false if @seen_bodies[body_hash] == mut_def
-      return false unless Prism.parse_success?(mut_def)
+      return false unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
       @seen_bodies[body_hash] = mut_def
       true

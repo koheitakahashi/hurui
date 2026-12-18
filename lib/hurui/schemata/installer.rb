@@ -81,7 +81,7 @@ module Hurui
         mod = resolve_target_module(compiled_method.namespace, compiled_method.singleton)
         return mod if mod
 
-        full_path = root && !File.absolute_path?(compiled_method.file_path) ? File.join(root, compiled_method.file_path) : compiled_method.file_path
+        full_path = PathUtils.resolve_in_root(compiled_method.file_path, root: root)
         if File.exist?(full_path)
           begin
             require File.expand_path(full_path)
@@ -104,11 +104,8 @@ module Hurui
           rel_off = mut.offset - compiled_method.start_offset
           next if rel_off.negative? || (rel_off + mut.length) > orig_def.bytesize
 
-          mut_def = +""
-          mut_def << orig_def.byteslice(0, rel_off)
-          mut_def << mut.replacement
-          mut_def << orig_def.byteslice(rel_off + mut.length, orig_def.bytesize - rel_off - mut.length)
-          next unless Prism.parse_success?(mut_def)
+          mut_def = SourceSplice.apply(orig_def, rel_off, mut.length, mut.replacement)
+          next unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
           plan.fallbacks[mut_id] = DefFallback.new(
             mutation_id: mut_id, namespace: compiled_method.namespace, lexical_nesting: compiled_method.lexical_nesting,
@@ -152,7 +149,10 @@ module Hurui
         end
         openers << "class << self" if singleton
         closers = Array.new(openers.length, "end").join("; ")
-        wrapped = "#{openers.join("; ")}\n#{code}\n#{closers}"
+        wrapped = String.new(encoding: code.encoding)
+        wrapped << "#{openers.join("; ")}\n"
+        wrapped << code
+        wrapped << "\n#{closers}"
         eval_line = [start_line - 1, 1].max
         Kernel.eval(wrapped, TOPLEVEL_BINDING, file_path, eval_line) # rubocop:disable Security/Eval
       rescue TypeError, NameError
