@@ -64,6 +64,11 @@ module Hurui
     ERROR_RAISE_METHODS = %i[raise fail].freeze
     REQUIRE_METHODS = %i[require require_relative autoload].freeze
 
+    # Sorbet `T.*` helpers whose runtime type arguments / wrapper calls should not be mutated.
+    # For VALUE_FIRST methods (e.g. `T.let(expr, Type)`), only the first argument `expr` is mutated.
+    SORBET_VALUE_FIRST_METHODS = %i[let cast assert_type! bind must unsafe].freeze
+    SORBET_SKIP_ALL_METHODS = %i[absurd reveal_type].freeze
+
     def self.generate(
       subject,
       source,
@@ -462,6 +467,18 @@ module Hurui
       def visit_call_node(node)
         return if skip_call_site?(node)
 
+        # Handle Sorbet `T.let(expr, Type)`, `T.cast(expr, Type)`, `T.must(expr)`, `T.absurd(expr)`, etc.:
+        # never mutate the `T.*` wrapper or its type argument; only visit the value expression!
+        if sorbet_t_receiver?(node.receiver)
+          if SORBET_SKIP_ALL_METHODS.include?(node.name)
+            return
+          elsif SORBET_VALUE_FIRST_METHODS.include?(node.name)
+            first_arg = node.arguments&.arguments&.first
+            visit(first_arg) if first_arg
+            return
+          end
+        end
+
         name = node.name
         msg_loc = node.message_loc
 
@@ -553,6 +570,19 @@ module Hurui
 
         slice = recv.location.slice
         slice == "logger" || slice.end_with?(".logger") || slice.include?("Logger")
+      end
+
+      def sorbet_t_receiver?(recv)
+        return false unless recv
+
+        case recv
+        when Prism::ConstantReadNode
+          recv.name == :T
+        when Prism::ConstantPathNode
+          recv.parent.nil? && recv.name == :T
+        else
+          false
+        end
       end
     end
   end
