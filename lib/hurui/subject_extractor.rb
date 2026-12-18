@@ -6,7 +6,7 @@ module Hurui
   # Single-pass Prism AST visitor that extracts all method Subjects from a Ruby file,
   # skipping Sorbet `sig { ... }` blocks and `# hurui:disable` annotations.
   class SubjectExtractor
-    VISIBILITY_METHODS = %i[public private protected].freeze
+    VISIBILITY_METHODS = %i[public private protected module_function].freeze
 
     def self.extract(file_path, source, source_index: nil)
       new(file_path, source, source_index: source_index).extract
@@ -101,6 +101,10 @@ module Hurui
               @visibility_stack.pop
             end
             return
+          elsif node.name == :module_function
+            # Handle `module_function :foo, :bar` after defs in the current module
+            mark_module_function_symbols(node.arguments.arguments)
+            return
           end
         end
 
@@ -181,6 +185,23 @@ module Hurui
 
       def abstract_sig_block?(block_node)
         block_node.location.slice.match?(/\babstract\b/)
+      end
+
+      def mark_module_function_symbols(args)
+        ns = @namespace_stack.join("::")
+        names = args.filter_map do |arg|
+          case arg
+          when Prism::SymbolNode then arg.unescaped
+          when Prism::StringNode then arg.unescaped
+          end
+        end
+        return if names.empty?
+
+        @subjects.each do |s|
+          next unless !s.singleton? && s.namespace == ns && names.include?(s.method_name)
+
+          s.instance_variable_set(:@visibility, :module_function)
+        end
       end
 
       def extract_statements_node(body)
