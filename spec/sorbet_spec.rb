@@ -49,20 +49,20 @@ RSpec.describe Hurui::Sorbet do
 
     it "mutates value expressions inside T.let/T.must/T.cast/T.unsafe without mutating T.* wrappers or T.absurd" do
       compute = subjects.find { |s| s.method_name == "compute" }
-      muts = Hurui::Mutator.generate(compute, source, source_index: index, strict: true)
+      muts = Hurui::Mutator.generate(compute, source, source_index: index)
 
       # Inner business logic IS mutated (`a + 10` -> `a - 10`, `extra * 2` -> `extra / 2`)
       diffs = muts.map { |m| m.diff(index) }
       expect(diffs.any? { |d| d.include?("T.let(a - 10, Integer)") }).to be(true)
       expect(diffs.any? { |d| d.include?("T.cast(extra / 2, Integer)") }).to be(true)
 
-      # T.* calls themselves are NOT replaced by `nil` even in --strict mode
+      # T.* calls themselves are NOT replaced by `nil` in default (thorough) mode
       expect(muts.none? { |m| m.operator == :call_to_nil && m.diff(index).include?("-     base = T.let") }).to be(true)
       expect(muts.none? { |m| m.operator == :call_to_nil && m.diff(index).include?("-     extra = T.must") }).to be(true)
 
       # T.absurd is never mutated
       exhaustive = subjects.find { |s| s.method_name == "exhaustive" }
-      ex_muts = Hurui::Mutator.generate(exhaustive, source, source_index: index, strict: true)
+      ex_muts = Hurui::Mutator.generate(exhaustive, source, source_index: index)
       expect(ex_muts.none? { |m| m.diff(index).include?("T.absurd") && m.operator != :statement_deletion && m.operator != :method_body_nil }).to be(true)
     end
   end

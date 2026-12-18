@@ -47,7 +47,7 @@ module Hurui
           payload[:killed] = serialize_list(report.results.select(&:killed?), report)
         end
 
-        JSON.pretty_generate(payload) + "\n"
+        "#{JSON.pretty_generate(payload)}\n"
       end
 
       private

@@ -15,7 +15,7 @@ module Hurui
     # 1-based line number for a 0-based byte offset.
     def line_for_offset(offset)
       idx = @line_starts.bsearch_index { |s| s > offset }
-      idx ? idx : @line_starts.length
+      idx || @line_starts.length
     end
 
     # Returns [first_line, last_line] (1-based) for a byte edit span.

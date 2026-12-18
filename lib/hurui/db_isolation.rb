@@ -147,7 +147,7 @@ module Hurui
         cleanup_mysql_clones(plan, stderr: stderr)
       end
     rescue StandardError => e
-      stderr.puts "[hurui] Warning: failed to clean up worker databases: #{e.message}" if stderr
+      stderr&.puts "[hurui] Warning: failed to clean up worker databases: #{e.message}"
     end
 
     def classify_adapter(adapter)
@@ -176,15 +176,15 @@ module Hurui
       nil
     end
 
-    def each_pool(handler, &block)
+    def each_pool(handler, &)
       return unless handler.respond_to?(:connection_pool_list)
 
       pools = begin
-                handler.connection_pool_list(:all)
-              rescue ArgumentError
-                handler.connection_pool_list
-              end
-      pools.each(&block)
+        handler.connection_pool_list(:all)
+      rescue ArgumentError
+        handler.connection_pool_list
+      end
+      pools.each(&)
     end
 
     def database_yml_path
@@ -322,7 +322,7 @@ module Hurui
           slot_configs[slot] = cfg.merge(database: clone_db)
         end
       rescue StandardError => e
-        stderr.puts "[hurui] Warning: PostgreSQL worker DB cloning skipped (#{e.message}); falling back to shared DB." if stderr
+        stderr&.puts "[hurui] Warning: PostgreSQL worker DB cloning skipped (#{e.message}); falling back to shared DB."
         cleanup_postgresql_clones(
           WorkerPlan.new(adapter_kind: :postgresql, base_config: cfg, slot_configs: {}, cloned_databases: cloned,
                          sqlite_files: [], uses_test_env_number: false),
@@ -353,16 +353,14 @@ module Hurui
       conn = ::ActiveRecord::Base.connection
 
       plan.cloned_databases.each do |clone_db|
-        begin
-          conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}" WITH (FORCE)))
-        rescue StandardError
-          # Fallback for PostgreSQL < 13 without WITH (FORCE)
-          terminate_pg_backends(conn, clone_db)
-          conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}"))
-        end
+        conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}" WITH (FORCE)))
+      rescue StandardError
+        # Fallback for PostgreSQL < 13 without WITH (FORCE)
+        terminate_pg_backends(conn, clone_db)
+        conn.execute(%(DROP DATABASE IF EXISTS "#{pg_ident(clone_db)}"))
       end
     rescue StandardError => e
-      stderr.puts "[hurui] Warning: failed to drop PostgreSQL worker DBs: #{e.message}" if stderr
+      stderr&.puts "[hurui] Warning: failed to drop PostgreSQL worker DBs: #{e.message}"
     ensure
       before_fork
       ::ActiveRecord::Base.establish_connection(plan.base_config) rescue nil
@@ -479,7 +477,7 @@ module Hurui
           slot_configs[slot] = cfg.merge(database: clone_db)
         end
       rescue StandardError => e
-        stderr.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{e.message}); falling back to shared DB." if stderr
+        stderr&.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{e.message}); falling back to shared DB."
         cleanup_mysql_clones(
           WorkerPlan.new(adapter_kind: :mysql, base_config: cfg, slot_configs: {}, cloned_databases: cloned,
                          sqlite_files: [], uses_test_env_number: false),
@@ -506,11 +504,11 @@ module Hurui
         conn.execute("DROP DATABASE IF EXISTS #{mysql_ident(clone_db)}")
       end
     rescue StandardError => e
-      stderr.puts "[hurui] Warning: failed to drop MySQL worker DBs: #{e.message}" if stderr
+      stderr&.puts "[hurui] Warning: failed to drop MySQL worker DBs: #{e.message}"
     end
 
     def mysql_ident(name)
-      "`#{name.to_s.gsub('`', '``')}`"
+      "`#{name.to_s.gsub("`", "``")}`"
     end
 
     def extract_mysql_charset_clause(create_db_sql)

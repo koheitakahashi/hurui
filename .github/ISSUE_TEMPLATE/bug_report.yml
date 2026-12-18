@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug, crash, false survivor, or Rails/Sorbet/DB compatibility issue in hurui
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in **hurui**! Please include a minimal reproduction and environment details so we can fix it quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+      placeholder: e.g., Running `hurui run app/models/order.rb` raises NameError on nested sibling constant...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Command run, relevant target Ruby code, and spec snippet.
+      placeholder: |
+        Command:
+        bundle exec hurui run app/models/order.rb --spec spec/models/order_spec.rb -j 4
+
+        Code / Error output:
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Please fill in your versions.
+      value: |
+        - hurui version:
+        - Ruby version (`ruby -v`):
+        - Rails version (if applicable):
+        - RSpec version:
+        - Database adapter (SQLite / PostgreSQL / MySQL / none):
+        - Sorbet (`sorbet-runtime` version, if applicable):
+        - OS (macOS / Linux):
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional Context
+      description: Any relevant `.hurui.yml` settings, logs, or workarounds.

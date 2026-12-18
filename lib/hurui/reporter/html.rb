@@ -156,7 +156,7 @@ module Hurui
         meta_parts << "Implied by probe ##{res.implied_by}" if res.implied_by
         meta_parts << "Error: #{CGI.escapeHTML(res.error_message)}" if res.error_message
         meta_parts << format("%.3fs", res.duration) if res.duration > 0
-        meta_html = meta_parts.empty? ? "" : "<div class=\"meta\">#{meta_parts.join(' &middot; ')}</div>"
+        meta_html = meta_parts.empty? ? "" : "<div class=\"meta\">#{meta_parts.join(" &middot; ")}</div>"
 
         suggestion_html = if @config.suggest_tests? && (res.survived? || res.uncovered?)
                             "<pre class=\"suggestion\">#{CGI.escapeHTML(Suggestion.for(m))}</pre>"

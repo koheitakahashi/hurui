@@ -43,23 +43,23 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
   it "extracts namespaces, singleton methods, visibility, and skips disabled/Sorbet sig" do
     names = subjects.map(&:name)
     expect(names).to eq([
-      "Billing::Invoice#tier",
-      "Billing::Invoice.active?",
-      "Billing::Invoice#secret_helper"
-    ])
+                          "Billing::Invoice#tier",
+                          "Billing::Invoice.active?",
+                          "Billing::Invoice#secret_helper"
+                        ])
     expect(subjects.find { |s| s.name == "Billing::Invoice#secret_helper" }.visibility).to eq(:private)
     expect(subjects.find { |s| s.name == "Billing::Invoice.active?" }.singleton?).to be(true)
   end
 
-  it "generates rich default mutations and extra strict mutations" do
+  it "generates thorough default mutations and a smaller light profile" do
     tier = subjects.first
     default_muts = Hurui::Mutator.generate(tier, source, source_index: index)
-    strict_muts = Hurui::Mutator.generate(tier, source, source_index: index, strict: true)
+    light_muts = Hurui::Mutator.generate(tier, source, source_index: index, light: true)
 
     ops = default_muts.map(&:operator).uniq
-    expect(ops).to include(:comparison_operator, :arithmetic_operator, :ternary_branch, :return_value_nil, :default_arg_nil)
-    expect(strict_muts.length).to be > default_muts.length
-    expect(strict_muts.map(&:operator)).to include(:binary_operand_promotion, :symbol_literal)
+    expect(ops).to include(:comparison_operator, :arithmetic_operator, :ternary_branch, :return_value_nil, :default_arg_nil, :binary_operand_promotion, :symbol_literal)
+    expect(default_muts.length).to be > light_muts.length
+    expect(light_muts.map(&:operator)).not_to include(:binary_operand_promotion, :symbol_literal, :call_to_nil)
   end
 
   it "respects --skip-sites logging and line_ranges" do

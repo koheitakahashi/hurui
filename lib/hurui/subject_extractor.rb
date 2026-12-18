@@ -156,7 +156,7 @@ module Hurui
         return if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
 
         singleton = @singleton_depth > 0 || node.receiver.is_a?(Prism::SelfNode)
-        visibility = singleton ? :public : @visibility_stack.last
+        visibility = node.receiver.is_a?(Prism::SelfNode) ? :public : @visibility_stack.last
         body = node.body
 
         has_rescue = body.is_a?(Prism::BeginNode) && (!body.rescue_clause.nil? || !body.ensure_clause.nil?)
@@ -229,8 +229,7 @@ module Hurui
         ns = @namespace_stack.join("::")
         names = args.filter_map do |arg|
           case arg
-          when Prism::SymbolNode then arg.unescaped
-          when Prism::StringNode then arg.unescaped
+          when Prism::SymbolNode, Prism::StringNode then arg.unescaped
           end
         end
         return if names.empty?
@@ -273,8 +272,6 @@ module Hurui
           return nil if node.parent && parent.nil?
 
           parent.empty? ? node.name.to_s : "#{parent}::#{node.name}"
-        else
-          nil
         end
       end
     end

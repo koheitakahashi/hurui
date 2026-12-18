@@ -3,26 +3,26 @@
 require "prism"
 
 module Hurui
-  # Single-pass Prism AST mutator supporting `default` and `strict` profiles,
+  # Single-pass Prism AST mutator supporting `default` (thorough) and `light` profiles,
   # `--skip-sites` noise filtering, `--skip-heredoc-literals`, `--probe-first`,
   # fast `Prism.parse_success?` validation, and zero-full-file-copy deduplication.
   class Mutator
     COMPARISON_SWAPS = {
       :== => ["!="],
       :!= => ["=="],
-      :<  => ["<=", "=="],
+      :< => ["<=", "=="],
       :<= => ["<", "=="],
-      :>  => [">=", "=="],
+      :> => [">=", "=="],
       :>= => [">", "=="],
       :<=> => ["=="]
     }.freeze
 
     ARITHMETIC_SWAPS = {
-      :+  => ["-"],
-      :-  => ["+"],
-      :*  => ["/"],
-      :/  => ["*"],
-      :%  => ["/"],
+      :+ => ["-"],
+      :- => ["+"],
+      :* => ["/"],
+      :/ => ["*"],
+      :% => ["/"],
       :** => ["*"]
     }.freeze
 
@@ -34,19 +34,19 @@ module Hurui
     }.freeze
 
     METHOD_NAME_SWAPS = {
-      any?:    "all?",
-      all?:    "any?",
-      select:  "reject",
-      reject:  "select",
-      first:   "last",
-      last:    "first",
-      map:     "each",
-      min:     "max",
-      max:     "min",
-      detect:  "reject",
-      find:    "reject",
+      any?: "all?",
+      all?: "any?",
+      select: "reject",
+      reject: "select",
+      first: "last",
+      last: "first",
+      map: "each",
+      min: "max",
+      max: "min",
+      detect: "reject",
+      find: "reject",
       present?: "blank?",
-      blank?:  "present?"
+      blank?: "present?"
     }.freeze
 
     CHAIN_REMOVALS = %i[
@@ -75,7 +75,7 @@ module Hurui
       source_index:,
       line_ranges: nil,
       id_counter: nil,
-      strict: false,
+      light: false,
       skip_sites: [],
       skip_heredoc_literals: false,
       probe_first: false
@@ -86,7 +86,7 @@ module Hurui
         source_index: source_index,
         line_ranges: line_ranges,
         id_counter: id_counter,
-        strict: strict,
+        light: light,
         skip_sites: skip_sites,
         skip_heredoc_literals: skip_heredoc_literals,
         probe_first: probe_first
@@ -99,7 +99,7 @@ module Hurui
       source_index:,
       line_ranges: nil,
       id_counter: nil,
-      strict: false,
+      light: false,
       skip_sites: [],
       skip_heredoc_literals: false,
       probe_first: false
@@ -109,8 +109,8 @@ module Hurui
       @source_index = source_index
       @line_ranges = line_ranges
       @id_counter = id_counter || [0]
-      @strict = strict
-      @skip_sites = skip_sites.each_with_object({}) { |s, h| h[s.to_s] = true }
+      @light = light
+      @skip_sites = skip_sites.to_h { |s| [s.to_s, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @def_start = subject.start_offset
@@ -120,7 +120,8 @@ module Hurui
       @mutations = []
     end
 
-    def strict? = @strict
+    def light? = @light
+    def thorough? = !@light
     def skip_site?(name) = @skip_sites.key?(name)
     def skip_heredoc_literals? = @skip_heredoc_literals
 
@@ -246,7 +247,7 @@ module Hurui
         op_loc = node.operator_loc
         repl = op_loc.slice == "&&" ? "||" : "or"
         @m.emit(operator: :logical_operator, offset: op_loc.start_offset, length: op_loc.length, replacement: repl)
-        if @m.strict?
+        if @m.thorough?
           loc = node.location
           @m.emit(operator: :boolean_operand_promotion, offset: loc.start_offset, length: loc.length,
                   replacement: node.left.location.slice)
@@ -260,7 +261,7 @@ module Hurui
         op_loc = node.operator_loc
         repl = op_loc.slice == "||" ? "&&" : "and"
         @m.emit(operator: :logical_operator, offset: op_loc.start_offset, length: op_loc.length, replacement: repl)
-        if @m.strict?
+        if @m.thorough?
           loc = node.location
           @m.emit(operator: :boolean_operand_promotion, offset: loc.start_offset, length: loc.length,
                   replacement: node.left.location.slice)
@@ -312,7 +313,7 @@ module Hurui
         loc = node.location
         replacements = case val
                        when 0 then ["1"]
-                       when 1 then ["0", "2"]
+                       when 1 then %w[0 2]
                        else ["0", (val + 1).to_s, (val - 1).to_s]
                        end
         replacements.each do |r|
@@ -337,7 +338,7 @@ module Hurui
       end
 
       def visit_symbol_node(node)
-        return unless @m.strict?
+        return unless @m.thorough?
         return unless node.opening_loc&.slice&.start_with?(":")
 
         loc = node.location
@@ -507,7 +508,7 @@ module Hurui
               @m.emit(operator: :arithmetic_operator, offset: msg_loc.start_offset,
                       length: msg_loc.length, replacement: repl)
             end
-            if @m.strict?
+            if @m.thorough?
               loc = node.location
               @m.emit(operator: :binary_operand_promotion, offset: loc.start_offset, length: loc.length,
                       replacement: node.receiver.location.slice)
@@ -535,8 +536,8 @@ module Hurui
                   replacement: node.receiver.location.slice)
         end
 
-        # Strict mode: replace arbitrary method call with nil
-        if @m.strict? && msg_loc && node.receiver && !COMPARISON_SWAPS.key?(name) && !ARITHMETIC_SWAPS.key?(name) && name != :!
+        # Default (thorough) profile: replace arbitrary method call with nil
+        if @m.thorough? && msg_loc && node.receiver && !COMPARISON_SWAPS.key?(name) && !ARITHMETIC_SWAPS.key?(name) && name != :!
           loc = node.location
           @m.emit(operator: :call_to_nil, offset: loc.start_offset, length: loc.length, replacement: "nil")
         end
