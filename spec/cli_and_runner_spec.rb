@@ -226,4 +226,56 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data.dig("summary", "killed")).to eq(data.dig("summary", "total"))
     end
   end
+
+  it "runs before(:suite) hooks, keeps JSON stdout clean from noisy loggers, and covers multiline continuation lines" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      FileUtils.mkdir_p(File.join(dir, "spec"))
+
+      File.write(File.join(dir, "spec/spec_helper.rb"), <<~RUBY)
+        $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+        puts "NOISY_PRELOAD_LOG_TO_STDOUT"
+        RSpec.configure do |config|
+          config.before(:suite) { $hurui_suite_hook_ran = true }
+        end
+      RUBY
+
+      File.write(File.join(dir, "lib/multiline_svc.rb"), <<~RUBY)
+        module MultilineSvc
+          module_function
+
+          def build(a, b)
+            puts "NOISY_WORKER_LOG_TO_STDOUT"
+            {
+              sum: a + b,
+              diff: a - b
+            }
+          end
+        end
+      RUBY
+
+      File.write(File.join(dir, "spec/multiline_svc_spec.rb"), <<~RUBY)
+        require "spec_helper"
+        require "multiline_svc"
+        RSpec.describe MultilineSvc do
+          it "requires before(:suite) hook and checks multiline hash values" do
+            expect($hurui_suite_hook_ran).to be(true)
+            res = described_class.build(10, 3)
+            expect(res[:sum]).to eq(13)
+            expect(res[:diff]).to eq(7)
+          end
+        end
+      RUBY
+
+      out, err, status = run_hurui("run", "lib/multiline_svc.rb", "-j", "2", "--format", "json", "--no-progress", chdir: dir)
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+
+      # Must be pure parseable JSON despite puts during preload and worker runs!
+      data = JSON.parse(out)
+      expect(data["baseline_failed"]).to be(false)
+      expect(data.dig("summary", "uncovered")).to eq(0)
+      expect(data.dig("summary", "errors")).to eq(0)
+      expect(data.dig("summary", "killed")).to be >= 2
+    end
+  end
 end
