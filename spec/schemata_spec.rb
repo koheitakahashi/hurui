@@ -270,4 +270,66 @@ RSpec.describe Hurui::Schemata do
     $__hurui_m = 0
     Object.send(:remove_const, :HuruiConcernSample) if defined?(HuruiConcernSample)
   end
+
+  it "scopes Struct.new / Data.define constant blocks properly and handles duplicate method names without crashing" do
+    source = <<~RUBY
+      class HuruiStructHolder
+        BoxA = Struct.new(:x, :w) do
+          def endx
+            x + w
+          end
+        end
+
+        BoxB = Data.define(:x, :w) do
+          def endx
+            x + w
+          end
+        end
+
+        def anon_builder
+          Struct.new(:v) do
+            def ignored_method
+              v + 1
+            end
+          end
+        end
+
+        if true
+          def conditional_dup
+            10 + 1
+          end
+        else
+          def conditional_dup
+            20 + 2
+          end
+        end
+      end
+    RUBY
+
+    Kernel.eval(source, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
+    index = Hurui::SourceIndex.new(source)
+    subjects = Hurui::SubjectExtractor.extract("structs.rb", source, source_index: index)
+
+    expect(subjects.map(&:name)).to include("HuruiStructHolder::BoxA#endx", "HuruiStructHolder::BoxB#endx")
+    expect(subjects.map(&:name)).not_to include("HuruiStructHolder#endx", "HuruiStructHolder#ignored_method")
+
+    counter = [0]
+    muts = subjects.flat_map { |s| Hurui::Mutator.generate(s, source, source_index: index, id_counter: counter) }
+
+    plan = described_class.build(source: source, subjects: subjects, mutations: muts)
+    installed = described_class.install!(plan)
+
+    $__hurui_m = 0
+    expect(HuruiStructHolder::BoxA.new(10, 3).endx).to eq(13)
+    expect(HuruiStructHolder::BoxB.new(x: 10, w: 3).endx).to eq(13)
+
+    a_mut = muts.find { |m| m.subject_name == "HuruiStructHolder::BoxA#endx" && m.operator == :arithmetic_operator }
+    expect(installed[a_mut.id]).to be(true)
+    $__hurui_m = a_mut.id
+    expect(HuruiStructHolder::BoxA.new(10, 3).endx).to eq(7)
+    expect(HuruiStructHolder::BoxB.new(x: 10, w: 3).endx).to eq(13)
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiStructHolder) if defined?(HuruiStructHolder)
+  end
 end
