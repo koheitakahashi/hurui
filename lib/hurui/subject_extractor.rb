@@ -70,6 +70,27 @@ module Hurui
         with_scope(:module, name) { super }
       end
 
+      def visit_constant_write_node(node)
+        kind = dynamic_namespace_builder_kind(node.value)
+        if kind
+          with_scope(kind, node.name.to_s) { visit(node.value.block) }
+          return
+        end
+
+        super
+      end
+
+      def visit_constant_path_write_node(node)
+        kind = dynamic_namespace_builder_kind(node.value)
+        name = constant_path_name(node.target)
+        if kind && name
+          with_scope(kind, name) { visit(node.value.block) }
+          return
+        end
+
+        super
+      end
+
       def visit_singleton_class_node(node)
         return unless node.expression.is_a?(Prism::SelfNode)
 
@@ -116,6 +137,11 @@ module Hurui
             return
           end
         end
+
+        # Skip anonymous `Class.new`, `Module.new`, `Struct.new`, and `Data.define` blocks
+        # that are not directly assigned to a constant, so their methods are not falsely
+        # attributed to the enclosing class or module.
+        return if dynamic_namespace_builder_kind(node)
 
         super
       end
@@ -222,6 +248,20 @@ module Hurui
         return body.statements if body.is_a?(Prism::BeginNode) && !body.rescue_clause && !body.ensure_clause
 
         nil
+      end
+
+      def dynamic_namespace_builder_kind(node)
+        return nil unless node.is_a?(Prism::CallNode) && !node.block.nil?
+
+        recv = constant_path_name(node.receiver)
+        return nil unless recv
+
+        case [recv, node.name]
+        when ["Class", :new], ["Struct", :new], ["Data", :define]
+          :class
+        when ["Module", :new]
+          :module
+        end
       end
 
       def constant_path_name(node)
