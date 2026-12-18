@@ -50,6 +50,10 @@ module Hurui
     end
 
     def load_specs(spec_files)
+      # Start Ruby Coverage BEFORE loading preload & spec files so target source files
+      # are instrumented when required/autoloaded.
+      start_coverage!
+
       require "rspec/core"
 
       preload = @config.effective_preload
@@ -61,7 +65,7 @@ module Hurui
       RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
       RSpec.configuration.reporter = @null_reporter if RSpec.configuration.respond_to?(:reporter=)
 
-      unique_files = Array(spec_files).map { |f| File.expand_path(f) }.uniq.select { |f| File.exist?(f) }
+      unique_files = Array(spec_files).map { |f| canonical_path(f) }.uniq.select { |f| File.exist?(f) }
       unique_files.each { |f| load(f) }
       @loaded_spec_files = unique_files
 
@@ -73,8 +77,8 @@ module Hurui
     # durations, and record per-example line coverage for all `target_files`.
     def run_baseline(target_files:)
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      abs_targets = Array(target_files).map { |f| File.expand_path(f) }.uniq
-      start_coverage!
+      abs_targets = Array(target_files).map { |f| canonical_path(f) }.uniq
+      start_coverage! unless @coverage_available
 
       $__hurui_m = 0
       @baseline_failures = []
@@ -115,7 +119,7 @@ module Hurui
     #     error_message: String | nil }
     def run_mutation(mutation, spec_files:, schemata_active: true, probe_on_kill: true)
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      abs_specs = Array(spec_files).map { |f| File.expand_path(f) }
+      abs_specs = Array(spec_files).map { |f| canonical_path(f) }
       all_indices = abs_specs.flat_map { |sf| @entries_by_spec[sf] || [] }.uniq
 
       if all_indices.empty?
@@ -244,7 +248,7 @@ module Hurui
       walk_groups = lambda do |group|
         ctx_hooks = group_has_context_hooks?(group)
         group.examples.each do |ex|
-          spec_file = File.expand_path(ex.metadata[:absolute_file_path] || ex.file_path)
+          spec_file = canonical_path(ex.metadata[:absolute_file_path] || ex.file_path)
           entry = ExampleEntry.new(
             index: idx,
             id: ex.id,
@@ -347,7 +351,7 @@ module Hurui
     def covering_examples_for(mutation, allowed_indices)
       return [] unless @coverage_available
 
-      abs_file = File.expand_path(mutation.file_path)
+      abs_file = canonical_path(mutation.file_path)
       file_map = @line_coverage[abs_file]
       return [] if file_map.empty?
 
@@ -421,15 +425,24 @@ module Hurui
       return nil unless @coverage_available
 
       raw = Coverage.peek_result
+      raw_by_canonical = {}
+      raw.each { |k, v| raw_by_canonical[canonical_path(k)] = v }
+
       snap = {}
       abs_targets.each do |path|
-        entry = raw[path]
+        entry = raw[path] || raw_by_canonical[path]
         lines = entry.is_a?(Hash) ? entry[:lines] : entry
         snap[path] = lines ? lines.dup : nil
       end
       snap
     rescue StandardError
       nil
+    end
+
+    def canonical_path(path)
+      File.realpath(path)
+    rescue StandardError
+      File.expand_path(path)
     end
 
     def record_coverage_diff(example_idx, abs_targets, before_snap, after_snap)

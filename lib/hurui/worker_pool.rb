@@ -266,6 +266,11 @@ module Hurui
       p_write.binmode
 
       pid = Process.fork do
+        # Close all pipes inherited from previously spawned sibling workers so EOF propagates immediately.
+        @workers.each do |sibling|
+          sibling.to_worker.close unless sibling.to_worker.closed?
+          sibling.from_worker.close unless sibling.from_worker.closed?
+        end
         p_read.close
         p_write.close
         Process.setpgrp
@@ -356,6 +361,12 @@ module Hurui
     end
 
     def shutdown_workers!
+      # Close all write pipes first so every worker receives EOF in parallel.
+      @workers.each do |w|
+        w.to_worker.close unless w.to_worker.closed?
+      rescue StandardError
+        nil
+      end
       @workers.each { |w| close_worker(w, kill: false) }
       @workers.clear
     end
