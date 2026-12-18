@@ -15,9 +15,7 @@ module Hurui
       cmd.concat(only_files) if only_files && !only_files.empty?
 
       stdout, stderr, status = Open3.capture3(*cmd)
-      unless status.success?
-        raise Hurui::Error, "git diff failed for ref '#{ref}': #{stderr.strip}"
-      end
+      raise Hurui::Error, "git diff failed for ref '#{ref}': #{stderr.strip}" unless status.success?
 
       parse_diff(stdout)
     end
@@ -35,7 +33,7 @@ module Hurui
         elsif current_file && (m = HUNK_RE.match(line))
           start_line = m[1].to_i
           count = m[2] ? m[2].to_i : 1
-          next if count == 0
+          next if count.zero?
 
           (result[current_file] ||= []) << (start_line..(start_line + count - 1))
         end

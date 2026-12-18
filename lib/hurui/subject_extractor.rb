@@ -49,6 +49,7 @@ module Hurui
       attr_reader :subjects
 
       def initialize(file_path, source_index, disabled_lines)
+        super()
         @file_path = file_path
         @source_index = source_index
         @disabled_lines = disabled_lines
@@ -155,7 +156,7 @@ module Hurui
         return if @disabled_lines[start_line]
         return if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
 
-        singleton = @singleton_depth > 0 || node.receiver.is_a?(Prism::SelfNode)
+        singleton = @singleton_depth.positive? || node.receiver.is_a?(Prism::SelfNode)
         visibility = node.receiver.is_a?(Prism::SelfNode) ? :public : @visibility_stack.last
         body = node.body
 
@@ -280,6 +281,7 @@ module Hurui
       attr_reader :writes, :reads
 
       def initialize
+        super
         @writes = Hash.new { |h, k| h[k] = [] }
         @reads = Hash.new { |h, k| h[k] = [] }
       end

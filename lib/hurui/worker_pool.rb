@@ -76,9 +76,7 @@ module Hurui
     def execute(mutations, &block)
       return [] if mutations.empty?
 
-      unless @session_active
-        return with_session(max_workers: mutations.length) { execute(mutations, &block) }
-      end
+      return with_session(max_workers: mutations.length) { execute(mutations, &block) } unless @session_active
 
       return [] if fail_fast_reached?
 
@@ -189,9 +187,7 @@ module Hurui
       target_size = guided.clamp(1, max_size)
 
       batch = [first]
-      while batch.length < target_size && !queue.empty? && !queue.first[2]
-        batch << queue.shift
-      end
+      batch << queue.shift while batch.length < target_size && !queue.empty? && !queue.first[2]
       batch
     end
 
@@ -231,7 +227,7 @@ module Hurui
 
         if %i[poisoned transient_error].include?(status)
           needs_respawn = true
-          if retries > 0
+          if retries.positive?
             queue.unshift([mut_id, retries - 1, true])
           else
             res = MutationResult.new(
@@ -300,7 +296,7 @@ module Hurui
       end
 
       mut_id, retries, = batch.first
-      if retries > 0
+      if retries.positive?
         queue.unshift([mut_id, retries - 1, true])
       else
         res = MutationResult.new(
@@ -426,8 +422,16 @@ module Hurui
       # Close all pipes first so every worker receives EOF in parallel.
       pending_pids = []
       @workers.each do |w|
-        w.to_worker.close unless w.to_worker.closed? rescue nil
-        w.from_worker.close unless w.from_worker.closed? rescue nil
+        begin
+          w.to_worker.close unless w.to_worker.closed?
+        rescue StandardError
+          nil
+        end
+        begin
+          w.from_worker.close unless w.from_worker.closed?
+        rescue StandardError
+          nil
+        end
         pending_pids << w.pid if w.pid
       end
       @workers.clear
@@ -475,7 +479,11 @@ module Hurui
     def kill_process_group(pid)
       return unless pid
 
-      Process.kill("-TERM", pid) rescue nil
+      begin
+        Process.kill("-TERM", pid)
+      rescue StandardError
+        nil
+      end
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.15
       loop do
         res = Process.waitpid(pid, Process::WNOHANG)
@@ -484,8 +492,16 @@ module Hurui
 
         sleep(0.01)
       end
-      Process.kill("-KILL", pid) rescue nil
-      Process.waitpid(pid) rescue nil
+      begin
+        Process.kill("-KILL", pid)
+      rescue StandardError
+        nil
+      end
+      begin
+        Process.waitpid(pid)
+      rescue StandardError
+        nil
+      end
     rescue Errno::ECHILD, Errno::ESRCH
       nil
     end

@@ -21,7 +21,7 @@ module Hurui
     # Returns [first_line, last_line] (1-based) for a byte edit span.
     def line_range(offset, length)
       first_line = line_for_offset(offset)
-      end_offset = length > 0 ? offset + length - 1 : offset
+      end_offset = length.positive? ? offset + length - 1 : offset
       last_line = line_for_offset(end_offset)
       [first_line, last_line]
     end

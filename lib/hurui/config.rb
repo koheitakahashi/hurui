@@ -81,18 +81,14 @@ module Hurui
       @timeout_ceiling = merged[:timeout_ceiling].to_f
 
       @format = merged[:format].to_sym
-      unless VALID_FORMATS.include?(@format)
-        raise Hurui::Error, "Invalid format '#{@format}'. Expected one of: #{VALID_FORMATS.join(", ")}"
-      end
+      raise Hurui::Error, "Invalid format '#{@format}'. Expected one of: #{VALID_FORMATS.join(", ")}" unless VALID_FORMATS.include?(@format)
 
       @output = merged[:output]
       @min_score = merged[:min_score].to_f
       @fail_fast = merged[:fail_fast]&.to_i
 
       @profile = merged[:profile].to_sym
-      unless VALID_PROFILES.include?(@profile)
-        raise Hurui::Error, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(", ")}"
-      end
+      raise Hurui::Error, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(", ")}" unless VALID_PROFILES.include?(@profile)
 
       @skip_uncovered = merged[:skip_uncovered] ? true : false
       @skip_heredoc_literals = merged[:skip_heredoc_literals] ? true : false
@@ -151,11 +147,11 @@ module Hurui
     end
 
     def effective_timeout(baseline_sec = nil, worker_count: 1)
-      return @timeout if @timeout && @timeout > 0
+      return @timeout if @timeout&.positive?
 
       contention = worker_count > 1 ? (1.0 + ((worker_count - 1) * 0.25)) : 1.0
       floor = [@timeout_floor * [contention, 2.0].min, @timeout_ceiling].min
-      return floor unless baseline_sec && baseline_sec > 0
+      return floor unless baseline_sec&.positive?
 
       computed = baseline_sec * @timeout_factor * contention
       computed.clamp(floor, @timeout_ceiling)
@@ -265,7 +261,7 @@ module Hurui
 
       if RUBY_PLATFORM.include?("darwin")
         p_cores = self.class.darwin_perf_cores
-        return [p_cores, 1].max if p_cores && p_cores > 0
+        return [p_cores, 1].max if p_cores&.positive?
       end
 
       [Etc.nprocessors, 1].max

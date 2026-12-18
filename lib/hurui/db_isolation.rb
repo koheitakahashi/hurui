@@ -121,15 +121,13 @@ module Hurui
       return unless active_record_loaded?
 
       if total_workers > 1 && (!ENV.key?("TEST_ENV_NUMBER") || plan&.uses_test_env_number)
-        ENV["TEST_ENV_NUMBER"] = worker_index == 0 ? "" : (worker_index + 1).to_s
+        ENV["TEST_ENV_NUMBER"] = worker_index.zero? ? "" : (worker_index + 1).to_s
       end
 
       slot_cfg = plan&.slot_configs&.[](worker_index)
       ::ActiveRecord::Base.establish_connection(slot_cfg) if slot_cfg
 
-      if plan&.adapter_kind == :sqlite
-        apply_sqlite_worker_pragmas(isolated_clone: worker_index > 0 && !plan.uses_test_env_number)
-      end
+      apply_sqlite_worker_pragmas(isolated_clone: worker_index.positive? && !plan.uses_test_env_number) if plan&.adapter_kind == :sqlite
     rescue StandardError
       nil
     end
@@ -205,9 +203,7 @@ module Hurui
 
     def database_yml_path
       candidates = []
-      if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
-        candidates << File.join(::Rails.root.to_s, "config", "database.yml")
-      end
+      candidates << File.join(::Rails.root.to_s, "config", "database.yml") if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
       candidates << File.join("config", "database.yml")
       candidates.uniq.find { |p| File.exist?(p) }
     rescue StandardError
@@ -227,9 +223,9 @@ module Hurui
       path = database_yml_path
       return fallback_cfg unless path
 
-      prev = ENV["TEST_ENV_NUMBER"]
+      prev = ENV.fetch("TEST_ENV_NUMBER", nil)
       begin
-        ENV["TEST_ENV_NUMBER"] = slot == 0 ? "" : (slot + 1).to_s
+        ENV["TEST_ENV_NUMBER"] = slot.zero? ? "" : (slot + 1).to_s
         rendered = ERB.new(File.read(path)).result
         parsed = YAML.safe_load(rendered, aliases: true) || {}
         env_name = ENV["RAILS_ENV"] || "test"
@@ -286,7 +282,7 @@ module Hurui
 
       wal_src = "#{db_path}-wal"
       shm_src = "#{db_path}-shm"
-      copy_wal = File.exist?(wal_src) && File.size(wal_src) > 0
+      copy_wal = File.exist?(wal_src) && File.size(wal_src).positive?
 
       (1...worker_count).each do |slot|
         worker_db = File.join(tmp_dir, "hurui_#{token}_w#{slot}.sqlite3")
@@ -395,7 +391,11 @@ module Hurui
       stderr&.puts "[hurui] Warning: failed to drop PostgreSQL worker DBs: #{e.message}"
     ensure
       before_fork
-      ::ActiveRecord::Base.establish_connection(plan.base_config) rescue nil
+      begin
+        ::ActiveRecord::Base.establish_connection(plan.base_config)
+      rescue StandardError
+        nil
+      end
     end
 
     def terminate_pg_backends(conn, db_name)
@@ -504,8 +504,16 @@ module Hurui
               conn.execute(rewritten)
             end
           ensure
-            conn.execute("SET FOREIGN_KEY_CHECKS = 1") rescue nil
-            conn.execute("USE #{src_q}") rescue nil
+            begin
+              conn.execute("SET FOREIGN_KEY_CHECKS = 1")
+            rescue StandardError
+              nil
+            end
+            begin
+              conn.execute("USE #{src_q}")
+            rescue StandardError
+              nil
+            end
           end
 
           slot_configs[slot] = cfg.merge(database: clone_db)
@@ -565,7 +573,11 @@ module Hurui
         Thread.new do
           pool.with_connection do |conn|
             loop do
-              item = work_queue.pop(true) rescue break
+              item = begin
+                work_queue.pop(true)
+              rescue StandardError
+                break
+              end
               break if err_mutex.synchronize { !first_error.nil? }
 
               block.call(conn, item)

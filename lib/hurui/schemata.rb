@@ -52,24 +52,24 @@ module Hurui
       installed_ids
     end
 
-    def self.apply_fallback(fb)
-      target_mod = resolve_target_module(fb.namespace, fb.singleton)
+    def self.apply_fallback(fallback) # rubocop:disable Naming/PredicateMethod
+      target_mod = resolve_target_module(fallback.namespace, fallback.singleton)
       return false unless target_mod
 
       eval_def_in_module(
-        target_mod, fb.mutated_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line,
-        lexical_nesting: fb.lexical_nesting
+        target_mod, fallback.mutated_def, fallback.method_name, fallback.visibility, fallback.singleton, fallback.file_path, fallback.start_line,
+        lexical_nesting: fallback.lexical_nesting
       )
       true
     end
 
-    def self.restore_fallback(fb)
-      target_mod = resolve_target_module(fb.namespace, fb.singleton)
+    def self.restore_fallback(fallback) # rubocop:disable Naming/PredicateMethod
+      target_mod = resolve_target_module(fallback.namespace, fallback.singleton)
       return false unless target_mod
 
       eval_def_in_module(
-        target_mod, fb.original_def, fb.method_name, fb.visibility, fb.singleton, fb.file_path, fb.start_line,
-        lexical_nesting: fb.lexical_nesting
+        target_mod, fallback.original_def, fallback.method_name, fallback.visibility, fallback.singleton, fallback.file_path, fallback.start_line,
+        lexical_nesting: fallback.lexical_nesting
       )
       true
     end
@@ -117,7 +117,7 @@ module Hurui
     # identically to the original source file.
     def self.eval_with_lexical_nesting(target_mod, lexical_nesting, singleton, code, file_path, start_line)
       openers = lexical_nesting.each_with_index.map do |(kind, name), idx|
-        scoped = idx == 0 && !name.start_with?("::") ? "::#{name}" : name
+        scoped = idx.zero? && !name.start_with?("::") ? "::#{name}" : name
         "#{kind} #{scoped}"
       end
       openers << "class << self" if singleton
@@ -182,7 +182,7 @@ module Hurui
     private
 
     def schemata_eligible_subject?(subject)
-      !subject.empty_body? && !subject.endless? && !subject.has_rescue?
+      !subject.empty_body? && !subject.endless? && !subject.rescue_clause?
     end
 
     def partition_mutations(subject, muts)
@@ -361,20 +361,20 @@ module Hurui
       compiled
     end
 
-    def add_fallback(fallbacks, subject, m, restore_def: nil)
+    def add_fallback(fallbacks, subject, mutation, restore_def: nil)
       def_start = subject.start_offset
       orig_def = @source.byteslice(def_start, subject.end_offset - def_start)
-      rel_off = m.offset - def_start
-      return if rel_off < 0 || (rel_off + m.length) > orig_def.bytesize
+      rel_off = mutation.offset - def_start
+      return if rel_off.negative? || (rel_off + mutation.length) > orig_def.bytesize
 
       mut_def = +""
       mut_def << orig_def.byteslice(0, rel_off)
-      mut_def << m.replacement
-      mut_def << orig_def.byteslice(rel_off + m.length, orig_def.bytesize - rel_off - m.length)
+      mut_def << mutation.replacement
+      mut_def << orig_def.byteslice(rel_off + mutation.length, orig_def.bytesize - rel_off - mutation.length)
       return unless Prism.parse_success?(mut_def)
 
-      fallbacks[m.id] = DefFallback.new(
-        mutation_id: m.id,
+      fallbacks[mutation.id] = DefFallback.new(
+        mutation_id: mutation.id,
         namespace: subject.namespace,
         lexical_nesting: subject.lexical_nesting,
         method_name: subject.method_name,

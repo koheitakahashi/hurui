@@ -99,9 +99,7 @@ module Hurui
       require "rspec/core"
 
       preload = @config.effective_preload
-      if preload && File.exist?(preload)
-        require File.expand_path(preload)
-      end
+      require File.expand_path(preload) if preload && File.exist?(preload)
 
       # Reset RSpec world cleanly so only requested spec files are registered.
       RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
@@ -159,12 +157,28 @@ module Hurui
           instrumented_lines: {},
           coverage_available: false
         }
-        data = Marshal.dump(payload) rescue nil
-        if data
-          w_io.write([data.bytesize].pack("N")) rescue nil
-          w_io.write(data) rescue nil
+        data = begin
+          Marshal.dump(payload)
+        rescue StandardError
+          nil
         end
-        w_io.close rescue nil
+        if data
+          begin
+            w_io.write([data.bytesize].pack("N"))
+          rescue StandardError
+            nil
+          end
+          begin
+            w_io.write(data)
+          rescue StandardError
+            nil
+          end
+        end
+        begin
+          w_io.close
+        rescue StandardError
+          nil
+        end
         exit!(1)
       end
 
@@ -176,7 +190,11 @@ module Hurui
                   body && body.bytesize == len ? Marshal.load(body) : nil # rubocop:disable Security/MarshalLoad
                 end
       r_io.close
-      Process.waitpid(pid) rescue nil
+      begin
+        Process.waitpid(pid)
+      rescue StandardError
+        nil
+      end
       suspend_coverage!
 
       unless payload
@@ -204,7 +222,7 @@ module Hurui
 
     # Runs every loaded example once to verify green baseline, measure per-example
     # durations, and record per-example line coverage for all `target_files`.
-    def run_baseline(target_files:)
+    def run_baseline(target_files:) # rubocop:disable Naming/PredicateMethod
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       abs_targets = Array(target_files).map { |f| canonical_path(f) }.uniq
       start_coverage! unless @coverage_available
@@ -371,7 +389,11 @@ module Hurui
     # (called at end of baseline and before a worker process exits).
     def teardown_context_hooks!
       while (grp = @active_context_stack.pop)
-        grp.run_after_context_hooks(grp.new) rescue nil
+        begin
+          grp.run_after_context_hooks(grp.new)
+        rescue StandardError
+          nil
+        end
       end
     end
 
@@ -439,8 +461,16 @@ module Hurui
         h = g.hooks
         next false unless h
 
-        before_hooks = h.send(:hooks_for, :before, :context) rescue []
-        after_hooks  = h.send(:hooks_for, :after, :context)  rescue []
+        before_hooks = begin
+          h.send(:hooks_for, :before, :context)
+        rescue StandardError
+          []
+        end
+        after_hooks = begin
+          h.send(:hooks_for, :after, :context)
+        rescue StandardError
+          []
+        end
         !before_hooks.empty? || !after_hooks.empty?
       end
     rescue StandardError
@@ -450,9 +480,7 @@ module Hurui
     def transition_context_stack!(entry)
       target = entry.has_context_hooks ? entry.group.parent_groups.reverse : []
       common = 0
-      while common < @active_context_stack.length && common < target.length && @active_context_stack[common] == target[common]
-        common += 1
-      end
+      common += 1 while common < @active_context_stack.length && common < target.length && @active_context_stack[common] == target[common]
 
       while @active_context_stack.length > common
         grp = @active_context_stack.pop
@@ -487,11 +515,11 @@ module Hurui
       [false, e]
     end
 
-    def reset_example!(ex)
-      ex.instance_variable_set(:@exception, nil)
-      ex.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
-      ex.metadata[:execution_result] = ex.execution_result
-      ex.instance_variable_set(:@example_group_instance, nil)
+    def reset_example!(example)
+      example.instance_variable_set(:@exception, nil)
+      example.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
+      example.metadata[:execution_result] = example.execution_result
+      example.instance_variable_set(:@example_group_instance, nil)
     end
 
     def probe_clean?(entry)
@@ -567,9 +595,7 @@ module Hurui
       line_killers = @line_kill_history[[subject_name, line]]
       subj_killers = @kill_history[subject_name]
 
-      if line_killers.empty? && subj_killers.empty?
-        return indices.sort_by { |i| @example_durations[i] || 0.0 }
-      end
+      return indices.sort_by { |i| @example_durations[i] || 0.0 } if line_killers.empty? && subj_killers.empty?
 
       killer_rank = {}
       rank_val = 0

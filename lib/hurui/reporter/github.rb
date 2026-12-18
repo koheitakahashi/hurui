@@ -25,10 +25,9 @@ module Hurui
         end
 
         pct = format("%.2f%%", report.score * 100.0)
-        summary = format(
-          "Score: %s | Total: %d | Killed: %d | Survived: %d | Uncovered: %d | Timeout: %d | Error: %d",
-          pct, report.total, report.killed, report.survived, report.uncovered, report.timeouts, report.errors
-        )
+        summary = "Score: #{pct} | Total: #{report.total} | Killed: #{report.killed} | " \
+                  "Survived: #{report.survived} | Uncovered: #{report.uncovered} | " \
+                  "Timeout: #{report.timeouts} | Error: #{report.errors}"
 
         if report.passed?(min_score: @config.min_score)
           lines << "::notice title=Hurui Mutation Report::#{escape_data(summary)}"

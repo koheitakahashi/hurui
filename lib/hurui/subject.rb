@@ -56,7 +56,7 @@ module Hurui
 
     def singleton? = @singleton
     def endless? = @endless
-    def has_rescue? = @has_rescue
+    def rescue_clause? = @has_rescue
     def empty_body? = @body_start_offset.nil? || @body_end_offset.nil?
 
     def line_range
