@@ -84,9 +84,11 @@ module Hurui
 
     def apply_visibility(target_mod, method_sym, visibility, singleton)
       return if singleton
-      return unless visibility == :private || visibility == :protected
 
-      target_mod.send(visibility, method_sym.to_sym)
+      case visibility
+      when :private, :protected, :module_function
+        target_mod.send(visibility, method_sym.to_sym)
+      end
     end
   end
 end
