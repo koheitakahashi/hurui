@@ -369,7 +369,7 @@ RSpec.describe Hurui::Schemata do
     compiled_src = plan.compiled_methods.first.source
     expect(compiled_src).to include("unless $__hurui_m && $__hurui_m >=")
     expect(plan.schemata?(bad_mut.id)).to be(false)
-    expect(plan.fallback_for(bad_mut.id)).not_to be_nil
+    expect(plan.fallback_for(bad_mut.id)).to be_nil
 
     installed = described_class.install!(plan)
     obj = HuruiGuardSample.new

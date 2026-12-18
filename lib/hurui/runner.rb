@@ -284,6 +284,7 @@ module Hurui
           if (probe_id = surviving_probe_subjects[m.subject_name])
             r = MutationResult.new(mutation: m, status: :survived, implied_by: probe_id)
             implied << r
+            pool.record_survived!
             progress_cb.call(r)
           else
             to_run << m

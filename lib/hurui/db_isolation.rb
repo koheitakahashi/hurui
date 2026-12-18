@@ -472,24 +472,23 @@ module Hurui
           view_defs[vw] = cleaned
         end
 
-        mutex = Mutex.new
-        slots = (1...worker_count).to_a
-
-        run_with_pool_parallelism(slots) do |slot_conn, slot|
+        # Clone sequentially in the parent before forking workers so MySQL C extensions
+        # (mysql2/trilogy/OpenSSL/DNS) are never used concurrently across threads pre-fork.
+        (1...worker_count).each do |slot|
           clone_db = truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 64)
           clone_q = mysql_ident(clone_db)
 
-          slot_conn.execute("DROP DATABASE IF EXISTS #{clone_q}")
-          slot_conn.execute("CREATE DATABASE #{clone_q} #{charset_clause}")
-          mutex.synchronize { cloned << clone_db }
+          conn.execute("DROP DATABASE IF EXISTS #{clone_q}")
+          conn.execute("CREATE DATABASE #{clone_q} #{charset_clause}")
+          cloned << clone_db
 
           begin
-            slot_conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+            conn.execute("SET FOREIGN_KEY_CHECKS = 0")
             # USE clone_db so unqualified REFERENCES in CREATE TABLE bind to clone_db.
-            slot_conn.execute("USE #{clone_q}")
+            conn.execute("USE #{clone_q}")
 
             base_tables.each do |tbl|
-              slot_conn.execute(table_defs[tbl])
+              conn.execute(table_defs[tbl])
               next unless non_empty_tables[tbl]
 
               cols = table_cols[tbl]
@@ -497,19 +496,19 @@ module Hurui
 
               col_list = cols.map { |c| mysql_ident(c) }.join(", ")
               tbl_q = mysql_ident(tbl)
-              slot_conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
+              conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
             end
 
             views.each do |vw|
               rewritten = view_defs[vw].gsub("#{src_q}.", "#{clone_q}.")
-              slot_conn.execute(rewritten)
+              conn.execute(rewritten)
             end
           ensure
-            slot_conn.execute("SET FOREIGN_KEY_CHECKS = 1") rescue nil
-            slot_conn.execute("USE #{src_q}") rescue nil
+            conn.execute("SET FOREIGN_KEY_CHECKS = 1") rescue nil
+            conn.execute("USE #{src_q}") rescue nil
           end
 
-          mutex.synchronize { slot_configs[slot] = cfg.merge(database: clone_db) }
+          slot_configs[slot] = cfg.merge(database: clone_db)
         end
       rescue StandardError => e
         stderr&.puts "[hurui] Warning: MySQL worker DB cloning skipped (#{e.message}); falling back to shared DB."

@@ -90,4 +90,25 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
       end
     end
   end
+
+  it "never emits syntactically invalid mutations for methods containing heredoc arguments" do
+    heredoc_src = <<~RUBY
+      class SqlRunner
+        def sql
+          exec(<<~SQL, 1)
+            SELECT * FROM users
+          SQL
+        end
+      end
+    RUBY
+
+    h_index = Hurui::SourceIndex.new(heredoc_src)
+    subj = Hurui::SubjectExtractor.extract("sql_runner.rb", heredoc_src, source_index: h_index).first
+    muts = Hurui::Mutator.generate(subj, heredoc_src, source_index: h_index, probe_first: true)
+
+    muts.each do |m|
+      mutated_src = m.apply_to(heredoc_src)
+      expect(Prism.parse_success?(mutated_src)).to be(true), "Invalid syntax for #{m.operator}: #{m.replacement.inspect}"
+    end
+  end
 end

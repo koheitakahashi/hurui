@@ -32,6 +32,7 @@ module Hurui
       @timeout_sec = timeout_sec
       @workers = []
       @session_active = false
+      @session_survived_count = 0
       @db_plan = nil
     end
 
@@ -47,6 +48,7 @@ module Hurui
       )
       DbIsolation.before_fork
       @session_active = true
+      @session_survived_count = 0
 
       begin
         worker_count.times { |slot| @workers << spawn_worker(slot, worker_count) }
@@ -56,7 +58,17 @@ module Hurui
         DbIsolation.cleanup(@db_plan)
         @db_plan = nil
         @session_active = false
+        @session_survived_count = 0
       end
+    end
+
+    def record_survived!(count = 1)
+      @session_survived_count += count
+    end
+
+    def fail_fast_reached?
+      limit = @config.fail_fast
+      !limit.nil? && @session_survived_count >= limit
     end
 
     # Executes `mutations` across persistent Zygote workers.
@@ -68,6 +80,8 @@ module Hurui
         return with_session(max_workers: mutations.length) { execute(mutations, &block) }
       end
 
+      return [] if fail_fast_reached?
+
       worker_count = @workers.length
       max_batch = compute_max_batch_size(mutations.length, worker_count)
 
@@ -76,12 +90,10 @@ module Hurui
       # Queue stores [mutation_id, retries_remaining, single_only_flag]
       queue = ordered_mutations.map { |m| [m.id, 1, false] }
       results_by_id = {}
-      survived_count = 0
-      fail_fast_limit = @config.fail_fast
 
       until queue.empty? && @workers.none?(&:busy)
         # Dispatch batches to idle workers unless fail-fast already triggered
-        unless fail_fast_limit && survived_count >= fail_fast_limit
+        unless fail_fast_reached?
           @workers.each do |w|
             break if queue.empty?
             next if w.busy
@@ -108,7 +120,7 @@ module Hurui
           next unless w
 
           handle_worker_reply(w, queue, results_by_id, worker_count) do |res|
-            survived_count += 1 if res.survived?
+            @session_survived_count += 1 if res.survived?
             yield(res) if block_given?
           end
         end
@@ -120,7 +132,7 @@ module Hurui
           next unless (now - w.started_at) >= limit
 
           handle_worker_timeout(w, queue, results_by_id, worker_count) do |res|
-            survived_count += 1 if res.survived?
+            @session_survived_count += 1 if res.survived?
             yield(res) if block_given?
           end
         end

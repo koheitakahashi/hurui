@@ -423,4 +423,25 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect(data2.dig("summary", "uncovered")).to eq(data2.dig("summary", "total"))
     end
   end
+
+  it "carries --fail-fast survivor counts from the probe wave to the regular wave under --probe-first" do
+    Dir.mktmpdir do |dir|
+      create_sample_project(dir)
+
+      # With --probe-first --no-skip-uncovered --fail-fast 1, `untouched_method`'s probe survives,
+      # so regular mutations for `discount` must NOT be executed after the probe wave hits the limit.
+      out, err, status = run_hurui(
+        "run", "lib/pricing.rb",
+        "--probe-first", "--no-skip-uncovered", "--fail-fast", "1", "-j", "1",
+        "--format", "json", "--no-progress",
+        chdir: dir
+      )
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+      data = JSON.parse(out)
+      expect(data.dig("summary", "errors")).to eq(0)
+      expect(data.dig("summary", "survived")).to be >= 1
+      # Only the 1 probe on `discount` could have been killed; none of `discount`'s regular mutations ran.
+      expect(data.dig("summary", "killed")).to be <= 1
+    end
+  end
 end

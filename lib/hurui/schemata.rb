@@ -371,6 +371,7 @@ module Hurui
       mut_def << orig_def.byteslice(0, rel_off)
       mut_def << m.replacement
       mut_def << orig_def.byteslice(rel_off + m.length, orig_def.bytesize - rel_off - m.length)
+      return unless Prism.parse_success?(mut_def)
 
       fallbacks[m.id] = DefFallback.new(
         mutation_id: m.id,

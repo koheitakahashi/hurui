@@ -69,20 +69,17 @@ module Hurui
     SORBET_VALUE_FIRST_METHODS = %i[let cast assert_type! bind must unsafe].freeze
     SORBET_SKIP_ALL_METHODS = %i[absurd reveal_type].freeze
 
-    # Operators whose token/literal replacements are guaranteed syntactically valid
-    # when applied to a valid Prism AST node, avoiding per-mutation string copies
-    # and Prism.parse_success? re-parses during planning. Any rare syntax edge case
-    # is still caught safely at Schemata compilation time.
+    # Single-token / atomic literal operators guaranteed syntactically valid
+    # when applied to a valid Prism AST node in methods without heredocs,
+    # avoiding per-mutation string copies and Prism.parse_success? re-parses
+    # during planning. Multi-line / structural operators and heredoc-containing
+    # methods always go through Prism.parse_success? validation.
     SAFE_SYNTAX_OPERATORS = {
-      method_body_raise: true,
-      method_body_nil: true,
       boolean_literal: true,
       integer_literal: true,
       float_literal: true,
       string_literal: true,
       symbol_literal: true,
-      array_literal: true,
-      hash_literal: true,
       logical_operator: true,
       comparison_operator: true,
       arithmetic_operator: true,
@@ -92,12 +89,6 @@ module Hurui
       safe_navigation: true,
       or_assign_to_assign: true,
       compound_assignment: true,
-      case_when_nil: true,
-      rescue_body_raise: true,
-      ensure_removal: true,
-      default_arg_nil: true,
-      conditional_predicate: true,
-      return_value_nil: true,
       control_flow_removal: true
     }.freeze
 
@@ -147,6 +138,8 @@ module Hurui
       @probe_first = probe_first
       @def_start = subject.start_offset
       @def_slice = nil
+      heredoc_pos = source.byteindex("<<", @def_start)
+      @may_contain_heredoc = !heredoc_pos.nil? && heredoc_pos < subject.end_offset
       @seen_edits = {}
       @seen_bodies = {}
       @mutations = []
@@ -183,7 +176,7 @@ module Hurui
 
       @seen_edits[edit_key] = true
 
-      unless SAFE_SYNTAX_OPERATORS.key?(operator)
+      if @may_contain_heredoc || !SAFE_SYNTAX_OPERATORS.key?(operator)
         @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
         rel_off = offset - @def_start
         mut_def = +""
