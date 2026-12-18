@@ -89,9 +89,8 @@ module Hurui
       prev_verbose = $VERBOSE
       $VERBOSE = nil
       begin
-        target_mod.module_eval(code, file_path, start_line)
-        if !singleton && (visibility == :private || visibility == :protected)
-          target_mod.send(visibility, method_name.to_sym)
+        Sorbet.redefine_method(target_mod, method_name, visibility, singleton) do
+          target_mod.module_eval(code, file_path, start_line)
         end
       ensure
         $VERBOSE = prev_verbose

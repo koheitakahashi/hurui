@@ -16,6 +16,7 @@ module Hurui
   autoload :Mutator,          File.expand_path("hurui/mutator", __dir__)
   autoload :Cache,            File.expand_path("hurui/cache", __dir__)
   autoload :Schemata,         File.expand_path("hurui/schemata", __dir__)
+  autoload :Sorbet,           File.expand_path("hurui/sorbet", __dir__)
   autoload :SpecResolver,     File.expand_path("hurui/spec_resolver", __dir__)
   autoload :RspecRunner,      File.expand_path("hurui/rspec_runner", __dir__)
   autoload :DbIsolation,      File.expand_path("hurui/db_isolation", __dir__)
