@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "prism"
+require_relative "mutator/context"
 require_relative "mutator/operators"
 require_relative "mutator/visitor"
 
@@ -229,10 +230,11 @@ module Hurui
     end
 
     def run_custom_operators(def_node)
-      Operators.custom_operators.each do |op_name, handler|
+      Operators.custom_operator_entries.each do |op_name, handler|
         next unless operator_enabled?(op_name)
 
-        handler.call(def_node, self)
+        context = Context.new(mutator: self, subject: @subject, source: @source, operator: op_name)
+        handler.call(def_node, context)
       end
     end
   end

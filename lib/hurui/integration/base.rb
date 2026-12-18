@@ -2,6 +2,19 @@
 
 module Hurui
   module Integration
+    # Structured outcome returned by {Base#run_mutation}.
+    #
+    # @api public
+    MutationOutcome = Data.define(:status, :killing_test, :examples_run, :duration, :error_message) do
+      def initialize(status:, killing_test: nil, examples_run: 0, duration: 0.0, error_message: nil)
+        super
+      end
+
+      def [](key)
+        public_send(key)
+      end
+    end
+
     # Abstract test-framework integration contract implemented by runners (e.g. {Hurui::RspecRunner}).
     #
     # @api public

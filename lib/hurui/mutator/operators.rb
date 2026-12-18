@@ -128,26 +128,36 @@ module Hurui
       SORBET_VALUE_FIRST_METHODS = %i[let cast assert_type! bind must unsafe].freeze
       SORBET_SKIP_ALL_METHODS = %i[absurd reveal_type].freeze
 
+      MUTEX = Mutex.new
+
       class << self
         def names
-          ALL + custom_operators.keys
+          MUTEX.synchronize { (ALL + custom_operators.keys).uniq }
         end
 
         def custom_operators
           @custom_operators ||= {}
         end
 
+        def custom_operator_entries
+          MUTEX.synchronize { custom_operators.dup }
+        end
+
         def register(name, callable = nil, &block)
           op_name = name.to_sym
           handler = callable || block
           raise ConfigurationError, "Custom operator #{op_name} requires a callable or block" unless handler.respond_to?(:call)
+          if ALL.include?(op_name)
+            raise ConfigurationError,
+                  "Cannot override built-in operator '#{op_name}'; register a custom name and disable '#{op_name}' via `disable_operators`"
+          end
 
-          custom_operators[op_name] = handler
+          MUTEX.synchronize { custom_operators[op_name] = handler }
           op_name
         end
 
         def unregister(name)
-          custom_operators.delete(name.to_sym)
+          MUTEX.synchronize { custom_operators.delete(name.to_sym) }
         end
       end
     end

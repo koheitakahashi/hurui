@@ -222,9 +222,10 @@ module Hurui
       phases[:baseline] = now - phase_start
       return nil if baseline_ok
 
-      first_fail = runner.baseline_failures.first
-      err_msg = "Baseline test suite failed (#{runner.baseline_failures.length} failure(s)); " \
-                "first: #{first_fail[:id]} — #{first_fail[:error]}"
+      failures = runner.baseline_failures || []
+      first_fail = failures.first
+      detail = first_fail ? "; first: #{first_fail[:id]} — #{first_fail[:error]}" : ""
+      err_msg = "Baseline test suite failed (#{failures.length} failure(s))#{detail}"
       RunReport.new(
         results: [],
         duration: now - total_t0,
@@ -266,7 +267,7 @@ module Hurui
 
         pool = WorkerPool.new(
           config: @config,
-          rspec_runner: runner,
+          integration: runner,
           schemata_plan: merged_plan,
           installed_schemata_ids: installed_ids,
           mutations_by_id: mutations_by_id,

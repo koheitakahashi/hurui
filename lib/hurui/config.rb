@@ -4,10 +4,11 @@ require "etc"
 require_relative "config/coercion"
 
 module Hurui
-  # Pure, deeply immutable configuration object for a Hurui mutation testing run.
+  # Deeply immutable configuration object for a Hurui mutation testing run.
   #
-  # Use {Config.new} for pure in-memory configuration without filesystem or Git side effects,
-  # or {Config.load} to load and merge `.hurui.yml` / `config/hurui.yml`.
+  # Use {Config.new} for programmatic configuration (does not implicitly read `.hurui.yml`
+  # or resolve targets/Git diffs; any explicitly specified `require:` plugins are still
+  # required prior to validation), or {Config.load} to load and merge `.hurui.yml` / `config/hurui.yml`.
   #
   # @api public
   class Config
@@ -17,10 +18,11 @@ module Hurui
     VALID_FORMATS = Reporter::Registry::BUILTINS.keys.freeze
     VALID_PROFILES = %i[default light].freeze
     VALID_SKIP_SITES = %i[logging debug_output error_messages requires].freeze
-    ADDITIVE_ARRAY_KEYS = %i[exclude skip_sites disable_operators].freeze
+    ADDITIVE_ARRAY_KEYS = %i[exclude skip_sites disable_operators require].freeze
 
     DEFAULTS = {
       root: nil,
+      require: [].freeze,
       target_files: [].freeze,
       exclude: [].freeze,
       git_exclude: nil,
@@ -65,7 +67,7 @@ module Hurui
 
     KNOWN_KEYS = (DEFAULTS.keys + ConfigLoader::KEY_ALIASES.keys + %i[config_file skip_config_file]).freeze
 
-    attr_reader :root, :target_files, :exclude, :git_exclude, :spec_files, :spec_mappings,
+    attr_reader :root, :require, :target_files, :exclude, :git_exclude, :spec_files, :spec_mappings,
                 :spec_pattern, :since, :targets, :preload, :jobs, :timeout,
                 :timeout_factor, :timeout_floor, :timeout_ceiling,
                 :format, :output, :min_score, :fail_fast, :profile,
@@ -140,6 +142,7 @@ module Hurui
       @root = merged[:root] ? File.expand_path(merged[:root].to_s).freeze : nil
 
       assign_attributes!(merged)
+      load_required_plugins!
       validate_values!
       freeze
     end
@@ -164,7 +167,7 @@ module Hurui
     # @api public
     def to_h
       {
-        root: @root, target_files: @target_files, exclude: @exclude, git_exclude: @git_exclude,
+        root: @root, require: @require, target_files: @target_files, exclude: @exclude, git_exclude: @git_exclude,
         spec_files: @spec_files, spec_mappings: @spec_mappings, spec_pattern: @spec_pattern,
         since: @since, targets: @targets, preload: @preload, jobs: @jobs, timeout: @timeout,
         timeout_factor: @timeout_factor, timeout_floor: @timeout_floor, timeout_ceiling: @timeout_ceiling,
@@ -282,6 +285,7 @@ module Hurui
     end
 
     def assign_target_attrs!(merged)
+      @require = freeze_string_list(merged[:require])
       @target_files = freeze_string_list(merged[:target_files])
       @exclude = freeze_string_list(merged[:exclude])
       @git_exclude = merged[:git_exclude] ? Array(merged[:git_exclude]).map { |val| val.to_s.freeze }.freeze : nil
@@ -336,6 +340,22 @@ module Hurui
       validate_enums!
       validate_numeric_ranges!
       validate_operators!
+    end
+
+    def load_required_plugins!
+      @require.each do |entry|
+        local_candidate = resolve_in_root(entry)
+        local_rb = local_candidate.end_with?(".rb") ? local_candidate : "#{local_candidate}.rb"
+        if File.file?(local_candidate)
+          Kernel.require(File.expand_path(local_candidate))
+        elsif File.file?(local_rb)
+          Kernel.require(File.expand_path(local_rb))
+        else
+          Kernel.require(entry)
+        end
+      rescue LoadError => error
+        raise ConfigurationError, "Failed to require plugin '#{entry}': #{error.message}"
+      end
     end
 
     def validate_enums!

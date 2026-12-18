@@ -57,7 +57,9 @@ module Hurui
   autoload :Suggestion,       File.expand_path("hurui/suggestion", __dir__)
 
   module Integration
-    autoload :Base, File.expand_path("hurui/integration/base", __dir__)
+    autoload :Base,            File.expand_path("hurui/integration/base", __dir__)
+    autoload :MutationOutcome, File.expand_path("hurui/integration/base", __dir__)
+    autoload :Rspec,           File.expand_path("hurui/rspec_runner", __dir__)
   end
 
   module Rspec

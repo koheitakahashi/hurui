@@ -228,16 +228,23 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     no_cmp = Hurui::Mutator.generate(tier, source, source_index: index, disable_operators: [:comparison_operator])
     expect(no_cmp.map(&:operator)).not_to include(:comparison_operator)
 
-    Hurui.register_operator(:custom_noop_test) do |def_node, mutator|
-      loc = def_node.body.location
-      mutator.emit(operator: :custom_noop_test, offset: loc.start_offset, length: loc.length, replacement: "999", whole_body: true)
+    Hurui.register_operator(:custom_noop_test) do |def_node, ctx|
+      expect(ctx).to be_a(Hurui::Mutator::Context)
+      expect(ctx.subject).to eq(tier)
+      expect(ctx.source).to eq(source)
+      ctx.emit_node(def_node.body, "999", whole_body: true)
     end
     begin
       custom_muts = Hurui::Mutator.generate(tier, source, source_index: index, enable_operators: [:custom_noop_test])
       expect(custom_muts.map(&:operator)).to eq([:custom_noop_test])
+      expect(Hurui.operators.count(:custom_noop_test)).to eq(1)
     ensure
       Hurui.unregister_operator(:custom_noop_test)
     end
+
+    expect do
+      Hurui.register_operator(:comparison_operator) { |_node, _ctx| nil }
+    end.to raise_error(Hurui::ConfigurationError, /built-in operator/)
 
     light_override = Hurui::Mutator.generate(tier, source, source_index: index, light: true, enable_operators: [:call_to_nil])
     expect(light_override).not_to be_empty

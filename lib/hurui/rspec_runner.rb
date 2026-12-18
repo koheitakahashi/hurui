@@ -254,13 +254,13 @@ module Hurui
     end
 
     def result_hash(status, started_at, killing_test: nil, examples_run: 0, error_message: nil)
-      {
+      Integration::MutationOutcome.new(
         status: status,
         killing_test: killing_test,
         examples_run: examples_run,
         duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at,
         error_message: error_message
-      }
+      )
     end
 
     def collect_examples!
@@ -360,5 +360,9 @@ module Hurui
     def resolve_path(path)
       @config.resolve_in_root(path)
     end
+  end
+
+  module Integration
+    Rspec = Hurui::RspecRunner
   end
 end

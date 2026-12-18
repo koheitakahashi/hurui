@@ -16,16 +16,17 @@ module Hurui
 
     def initialize(
       config:,
-      rspec_runner:,
       schemata_plan:,
       installed_schemata_ids:,
       mutations_by_id:,
       spec_files_by_source:,
       timeout_sec:,
+      integration: nil,
+      rspec_runner: nil,
       logger: nil
     )
       @config = config
-      @rspec_runner = rspec_runner
+      @integration = integration || rspec_runner
       @schemata_plan = schemata_plan
       @installed_schemata_ids = installed_schemata_ids
       @mutations_by_id = mutations_by_id
@@ -168,7 +169,7 @@ module Hurui
     def compute_max_batch_size(total_mutations, worker_count)
       return 1 if @config.fail_fast
 
-      durs = @rspec_runner.example_durations.compact
+      durs = @integration.example_durations.compact
       avg_dur = durs.empty? ? 0.0 : (durs.sum / durs.length)
       return 1 if avg_dur >= 0.05
 
@@ -349,7 +350,7 @@ module Hurui
         IPC.write_frame(write_io, batch_results)
       end
     ensure
-      @rspec_runner.teardown_context_hooks! if @rspec_runner.respond_to?(:teardown_context_hooks!)
+      @integration.teardown_context_hooks! if @integration.respond_to?(:teardown_context_hooks!)
     end
 
     def execute_one_in_worker(mut_id)
@@ -369,7 +370,7 @@ module Hurui
 
     def run_schemata_mutation(mut_id, mutation, spec_files)
       $__hurui_m = mut_id
-      @rspec_runner.run_mutation(mutation, spec_files: spec_files, schemata_active: true)
+      @integration.run_mutation(mutation, spec_files: spec_files, schemata_active: true)
     ensure
       $__hurui_m = 0
     end
@@ -378,7 +379,7 @@ module Hurui
       $__hurui_m = 0
       return error_payload("Could not resolve module #{fallback.namespace} for fallback mutation") unless Schemata.apply_fallback(fallback, logger: @logger)
 
-      @rspec_runner.run_mutation(mutation, spec_files: spec_files, schemata_active: false, probe_on_kill: false)
+      @integration.run_mutation(mutation, spec_files: spec_files, schemata_active: false, probe_on_kill: false)
     ensure
       Schemata.restore_fallback(fallback, logger: @logger)
     end

@@ -8,7 +8,10 @@ module Hurui
     #
     # @api public
     class Json < Base
-      def render(report)
+      def structured? = true
+
+      def render(report, io: nil)
+        _ = io
         payload = {
           version: Hurui::VERSION,
           baseline_failed: report.baseline_failed,

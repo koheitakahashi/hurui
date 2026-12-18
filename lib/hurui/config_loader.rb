@@ -12,7 +12,8 @@ module Hurui
     KEY_ALIASES = {
       fallback_full_suite: :fallback_to_full_suite,
       verbose: :include_killed,
-      target: :targets
+      target: :targets,
+      requires: :require
     }.freeze
 
     def self.load(explicit_path = nil, root: nil)

@@ -8,7 +8,10 @@ module Hurui
     #
     # @api public
     class Github < Base
-      def render(report)
+      def structured? = true
+
+      def render(report, io: nil)
+        _ = io
         lines = []
 
         if report.baseline_failed

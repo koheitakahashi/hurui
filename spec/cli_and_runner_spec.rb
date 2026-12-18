@@ -501,13 +501,21 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       fake_integration = Class.new(Hurui::Integration::Base) do
         def load_specs(_spec_files) = 0
         def run_baseline_isolated(target_files:) = !target_files.nil? # rubocop:disable Naming/PredicateMethod
-        def run_mutation(_mutation, spec_files:, **) = { status: :killed, killing_test: spec_files.first, examples_run: 1, duration: 0.0, error_message: nil }
+        def run_mutation(_mutation, spec_files:, **) = Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: spec_files.first, examples_run: 1)
       end.new
       report = Hurui.run(base_cfg, min_score: 0.9, integration: fake_integration)
       expect(report.total).to be > 0
       expect(report.killed).to eq(report.total)
       expect(report.passed?).to be(true)
       expect(report.min_score).to eq(0.9)
+
+      failing_baseline = Class.new(Hurui::Integration::Base) do
+        def load_specs(_spec_files) = 0
+        def run_baseline_isolated(target_files:) = target_files.nil? # rubocop:disable Naming/PredicateMethod
+      end.new
+      failed_report = Hurui.run(base_cfg, integration: failing_baseline)
+      expect(failed_report.baseline_failed?).to be(true)
+      expect(failed_report.baseline_error).to include("Baseline test suite failed")
     end
 
     lib_dir = File.expand_path("../lib", __dir__)
@@ -527,6 +535,49 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       expect { task_obj.invoke }.to output(/hurui #{Regexp.escape(Hurui::VERSION)}/).to_stdout_from_any_process
     ensure
       Rake.application = prev_app
+    end
+  end
+
+  it "loads custom reporters and custom operators via --require and .hurui.yml require:" do
+    Dir.mktmpdir do |dir|
+      create_sample_project(dir)
+      File.write(File.join(dir, "hurui_plugin.rb"), <<~RUBY)
+        class CustomSummaryReporter < Hurui::Reporter::Base
+          def structured? = true
+
+          def render(report, io: nil)
+            _ = io
+            "CUSTOM_PLUGIN_REPORT total=\#{report.total} killed=\#{report.killed}\\n"
+          end
+        end
+
+        Hurui.register_reporter(:custom_plugin, CustomSummaryReporter)
+        Hurui.register_operator(:plugin_const_zero) do |def_node, ctx|
+          ctx.emit_node(def_node.body, "0", whole_body: true) if def_node.body
+        end
+      RUBY
+
+      out, err, status = run_hurui(
+        "run", "lib/pricing.rb",
+        "-r", "hurui_plugin.rb",
+        "--format", "custom_plugin",
+        "--enable-operators", "plugin_const_zero",
+        "--no-progress",
+        chdir: dir
+      )
+      expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+      expect(out).to include("CUSTOM_PLUGIN_REPORT total=2")
+
+      File.write(File.join(dir, ".hurui.yml"), <<~YAML)
+        require:
+          - hurui_plugin.rb
+        format: custom_plugin
+        enable_operators:
+          - plugin_const_zero
+      YAML
+      out_yml, err_yml, st_yml = run_hurui("run", "lib/pricing.rb", "--no-progress", chdir: dir)
+      expect(st_yml.exitstatus).to eq(0), "stderr: #{err_yml}\nstdout: #{out_yml}"
+      expect(out_yml).to include("CUSTOM_PLUGIN_REPORT total=2")
     end
   end
 end

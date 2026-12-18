@@ -10,7 +10,10 @@ module Hurui
     #
     # @api public
     class Html < Base
-      def render(report)
+      def structured? = true
+
+      def render(report, io: nil)
+        _ = io
         return render_baseline_failure(report) if report.baseline_failed
 
         pct = formatted_score(report)

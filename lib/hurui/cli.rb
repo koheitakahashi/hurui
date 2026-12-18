@@ -184,16 +184,17 @@ module Hurui
         return 2
       end
 
-      report = with_clean_stdout_if_structured(config) do
+      reporter = Reporter.fetch(config.format, config: config)
+      report = with_clean_stdout_if_structured(config, reporter) do
         Runner.new(config: config, stderr: @stderr).call
       end
 
-      write_report(config, report)
-      report.passed?(min_score: config.min_score) ? 0 : 1
+      write_report(config, report, reporter: reporter)
+      report.passed? ? 0 : 1
     end
 
-    def write_report(config, report)
-      reporter = Reporter.fetch(config.format, config: config)
+    def write_report(config, report, reporter: nil)
+      reporter ||= Reporter.fetch(config.format, config: config)
       if config.output
         output_path = config.resolve_in_root(config.output)
         output_text = render_report(reporter, report, io: nil)
@@ -201,21 +202,21 @@ module Hurui
         File.write(output_path, output_text)
         @stdout.puts "Wrote #{config.format} report to #{config.output}" unless config.quiet?
       else
+        return if config.quiet? && reporter.quiet_suppressible?
+
         output_text = render_report(reporter, report, io: @stdout)
-        @stdout.print(output_text) unless config.quiet? && config.text?
+        @stdout.print(output_text)
       end
     end
 
     def render_report(reporter, report, io:)
-      if reporter.is_a?(Reporter::Text)
-        reporter.render(report, io: io)
-      else
-        reporter.render(report)
-      end
+      render_method = reporter.method(:render)
+      accepts_io = render_method.parameters.any? { |kind, name| kind == :keyrest || (name == :io && %i[key keyreq].include?(kind)) }
+      accepts_io ? reporter.render(report, io: io) : reporter.render(report)
     end
 
-    def with_clean_stdout_if_structured(config)
-      return yield unless !config.text? && config.output.nil? && @stdout == $stdout
+    def with_clean_stdout_if_structured(config, reporter)
+      return yield unless reporter.structured? && config.output.nil? && @stdout == $stdout
 
       saved = $stdout.dup
       $stdout.reopen(File::NULL, "w")
@@ -236,14 +237,15 @@ module Hurui
       targets = []
       enable_ops = []
       disable_ops = []
+      requires = []
 
-      parser = build_run_parser(opts_hash, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops, flags, banner: banner)
+      parser = build_run_parser(opts_hash, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops, flags, requires: requires, banner: banner)
       files = parser.parse(@argv)
 
       return handle_early_exit(flags[:early_exit], parser) if flags[:early_exit]
 
       read_stdin_files(files) if flags[:read_stdin]
-      apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops)
+      apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops, requires)
       targets_specified = !files.empty? || !opts_hash[:since].nil?
       [Config.load(**opts_hash), targets_specified]
     end
@@ -264,7 +266,7 @@ module Hurui
       end
     end
 
-    def apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops)
+    def apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops, requires)
       opts_hash[:target_files] = files unless files.empty?
       opts_hash[:spec_files] = spec_files unless spec_files.empty?
       opts_hash[:exclude] = exclude_patterns unless exclude_patterns.empty?
@@ -272,9 +274,10 @@ module Hurui
       opts_hash[:targets] = targets unless targets.empty?
       opts_hash[:enable_operators] = enable_ops unless enable_ops.empty?
       opts_hash[:disable_operators] = disable_ops unless disable_ops.empty?
+      opts_hash[:require] = requires unless requires.empty?
     end
 
-    def build_run_parser(opts_hash, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops = [], flags = {}, banner: nil)
+    def build_run_parser(opts_hash, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops = [], flags = {}, requires: [], banner: nil)
       OptionParser.new do |opts|
         opts.banner = banner || "Usage: hurui [run|subjects|init|cache|version|help] [options] [files...]"
         opts.separator ""
@@ -283,15 +286,16 @@ module Hurui
         opts.separator ""
         opts.separator "Options:"
 
-        register_execution_options(opts, opts_hash)
+        register_execution_options(opts, opts_hash, requires)
         register_targeting_options(opts, opts_hash, spec_files, exclude_patterns, targets)
         register_mutation_options(opts, opts_hash, skip_sites, enable_ops, disable_ops)
         register_output_options(opts, opts_hash, flags)
       end
     end
 
-    def register_execution_options(opts, opts_hash)
+    def register_execution_options(opts, opts_hash, requires)
       opts.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |val| opts_hash[:config_file] = val }
+      opts.on("-r", "--require PATH", "Require Ruby file or gem before loading config (for custom reporters/operators; repeatable)") { |val| requires << val }
       opts.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto P-cores)") { |val| opts_hash[:jobs] = val }
       opts.on("-t", "--timeout SEC", Float, "Per-mutation timeout in seconds") { |val| opts_hash[:timeout] = val }
       opts.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |val| opts_hash[:timeout_factor] = val }
