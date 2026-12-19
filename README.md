@@ -81,6 +81,25 @@ bundle exec hurui subjects app/models/order.rb
 bundle exec hurui operators --light
 ```
 
+### Key Options
+
+| Flag | Description |
+| --- | --- |
+| `-j, --jobs N` | Parallel Zygote workers (default: auto-detected cores, capped at 8) |
+| `--since REF` | Mutate only lines changed since Git `REF` (e.g. `origin/main`) |
+| `--light` | Faster low-noise profile (31 of 36 built-in operators) |
+| `--target EXPR` | Filter subjects (`Foo`, `Foo#bar`, `Foo.`, `Foo*`, `source:glob`) |
+| `--exclude PATTERNS` | Exclude matching file globs or directory prefixes |
+| `--spec FILES` | Explicit RSpec files (overrides spec auto-resolution) |
+| `-f, --format FMT[:FILE]` | Report format (`text`, `json`, `html`, `github`; repeatable) |
+| `--min-score FLOAT` | CI quality gate (`0.0..1.0`; exit `1` if below threshold) |
+| `--fail-fast [N]` | Stop after `N` surviving mutants (default: `1`) |
+| `--incremental` | Cache per-method verdicts under `.hurui/cache` |
+| `--suggest-tests` | Show targeted RSpec hints for surviving mutants |
+| `-c, --config FILE` | Custom `.hurui.yml` path (`--no-config` to ignore) |
+
+See [docs/configuration.md](docs/configuration.md) for all CLI flags, `.hurui.yml` settings, and exit codes.
+
 ## Rails & Databases
 
 `hurui` works out of the box with `rspec-rails`, `SimpleCov`, `rspec-retry`, `VCR`, and `DatabaseCleaner`, and auto-registers `bundle exec rake hurui` via `Hurui::Railtie`.
