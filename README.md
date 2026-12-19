@@ -197,7 +197,7 @@ require: []                   # plugin Ruby files or gems loaded before validati
 include: []                   # default target paths/directories (overridden by CLI args)
 exclude: []                   # globs or directory prefixes (e.g. app/models/legacy/**)
 min_score: 0.0                # 0.0..1.0; exit 1 if score is below threshold
-jobs: null                    # default: auto-detected CPU performance cores
+jobs: null                    # default: auto-detected CPU cores (capped at 8)
 fail_fast: null               # stop after N surviving mutants
 
 mutation:
@@ -247,7 +247,7 @@ cache:
 | `-c, --config FILE` / `--no-config` | Path to a custom YAML configuration file (default: `.hurui.yml` or `config/hurui.yml`), or ignore config files |
 | `-r, --require PATH` | Require a Ruby file or gem before config validation (for custom reporters/operators/integrations; repeatable) |
 | `--integration NAME` | Test-framework integration name (default: `rspec`) |
-| `-j, --jobs N` | Number of persistent Zygote workers (default: auto P-cores) |
+| `-j, --jobs N` | Number of persistent Zygote workers (default: auto-detected cores, capped at 8; pass `-j N` to override) |
 | `--profile default\|light` / `--light` | Operator profile (`default` is thorough; `--light` skips operand promotion, symbol literal mutation, and call-to-nil for faster low-noise runs) |
 | `--enable-operators LIST` / `--disable-operators LIST` | Fine-grained operator allowlist/denylist (comma-separated; repeatable) |
 | `--since REF` | Mutate only lines changed since Git `REF` using merge-base + untracked files (e.g. `origin/main`) |

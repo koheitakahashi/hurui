@@ -8,15 +8,19 @@ module Hurui
     #
     # @api private
     module Platform
+      DEFAULT_MAX_AUTO_JOBS = 8
+
       module_function
 
-      def default_jobs
-        if RUBY_PLATFORM.include?("darwin")
-          p_cores = darwin_perf_cores
-          return [p_cores, 1].max if p_cores&.positive?
-        end
+      def default_jobs(max_auto: DEFAULT_MAX_AUTO_JOBS)
+        detected = if RUBY_PLATFORM.include?("darwin")
+                     p_cores = darwin_perf_cores
+                     p_cores&.positive? ? p_cores : Etc.nprocessors
+                   else
+                     Etc.nprocessors
+                   end
 
-        [Etc.nprocessors, 1].max
+        detected.to_i.clamp(1, max_auto)
       end
 
       def darwin_perf_cores
