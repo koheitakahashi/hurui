@@ -1,33 +1,25 @@
-### Motivation / Background
+## Why
 
-<!--
-Why is this change needed?
-Explain the problem, bug, or use case this Pull Request solves so reviewers understand the context before reading the diff.
--->
+<!-- State the goal, problem, or bug this change solves. -->
 
-Closes #
+## What changed
 
-### Detail
+<!-- List the concrete changes and any notable design choices. -->
 
-<!--
-Describe what this Pull Request changes and any notable design/implementation decisions.
-Include before/after behavior or example CLI output if helpful.
--->
+-
 
-- 
+## Scope
 
-### Additional information
+<!-- Name the files, modules, or areas touched and what stays out of scope. -->
 
-<!--
-Optional: breaking changes, performance impact, edge cases, or areas you especially want reviewers to check.
--->
+## Blast Radius
 
-### Checklist
+<!-- Note user-facing, CI, packaging, or behavioral impact and edge cases. -->
 
-Before submitting the PR make sure the following are checked:
+## Verification
 
-- [ ] This Pull Request is related to one change. Unrelated changes should be opened in separate PRs.
-- [ ] `bundle exec rspec` passes locally.
-- [ ] `bundle exec rubocop` passes with 0 offenses.
-- [ ] New behavior or bug fixes are covered by unit/integration tests.
-- [ ] `README.md` and/or `CHANGELOG.md` are updated if this change is user-facing.
+<!-- Record the exact commands run and their observed results. -->
+
+- [ ] `bundle exec rspec`
+- [ ] `bundle exec rubocop`
+- [ ] `bundle exec rake rbs rbs:test`

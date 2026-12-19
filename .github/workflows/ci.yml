@@ -1,10 +1,12 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,6 +16,9 @@ jobs:
   test:
     name: Ruby ${{ matrix.ruby }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -22,10 +27,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -40,7 +47,7 @@ jobs:
         run: bundle exec rake rbs rbs:test
 
       - name: Verify gem build and installed smoke test
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] installs the locally built gem into a temp dir with --local --ignore-dependencies
           TMP_GEM_HOME=$(mktemp -d)
           trap 'rm -rf "$TMP_GEM_HOME"' EXIT
           gem build hurui.gemspec -o "$TMP_GEM_HOME/hurui.gem"

@@ -2,6 +2,7 @@
 /.hurui/
 /pkg/
 /tmp/
+/vendor/
 /coverage/
 *.gem
 .DS_Store
