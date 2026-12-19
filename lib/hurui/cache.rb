@@ -11,7 +11,7 @@ module Hurui
   #
   # @api public
   class Cache
-    CACHE_SCHEMA_VERSION = 2
+    CACHE_SCHEMA_VERSION = 3
     DEFAULT_MAX_ENTRIES = 2000
 
     def initialize(dir:, config:, logger: nil, max_entries: DEFAULT_MAX_ENTRIES)
@@ -32,6 +32,8 @@ module Hurui
         @config_fingerprint,
         subject.file_path,
         subject.name,
+        subject.visibility.to_s,
+        subject.disabled_operators.sort.join(","),
         def_src,
         spec_digests.join("|")
       ].join("\0"))
@@ -48,10 +50,12 @@ module Hurui
       entries = data["entries"]
       return nil unless entries.is_a?(Array) && entries.length == mutations.length
 
+      probe_id = mutations.find { |mutation| mutation.operator == :method_body_raise }&.id
       mutations.zip(entries).map do |mutation, entry|
         rel_off = mutation.offset - subject_start_offset
         return nil unless entry_matches?(entry, mutation, rel_off)
 
+        resolved_implied_by = entry["implied_by_probe"] ? probe_id : nil
         MutationResult.new(
           mutation: mutation,
           status: entry["status"].to_sym,
@@ -59,7 +63,7 @@ module Hurui
           killing_test: entry["killing_test"],
           examples_run: entry["examples_run"].to_i,
           error_message: entry["error_message"],
-          implied_by: entry["implied_by"]
+          implied_by: resolved_implied_by
         )
       end
     rescue StandardError => error
@@ -115,6 +119,7 @@ module Hurui
     def build_config_fingerprint(config)
       preload_path = config.effective_preload
       preload_digest = preload_path && File.exist?(preload_path) ? Digest::SHA256.file(preload_path).hexdigest : ""
+      plugin_digests = config.require.sort.map { |entry| plugin_digest_for(entry) }.join(",")
       Digest::SHA256.hexdigest([
         CACHE_SCHEMA_VERSION,
         Hurui::VERSION,
@@ -125,9 +130,34 @@ module Hurui
         config.skip_heredoc_literals?.to_s,
         config.skip_uncovered?.to_s,
         config.probe_first?.to_s,
+        config.stop_on_kill?.to_s,
+        config.baseline?.to_s,
+        config.timeout.to_s,
+        config.timeout_factor.to_s,
         Mutator::Operators.custom_operator_entries.keys.sort.join(","),
+        plugin_digests,
         preload_digest
       ].join("|"))
+    end
+
+    def plugin_digest_for(entry)
+      target = resolve_plugin_file(entry)
+      target ? "#{entry}:#{Digest::SHA256.file(target).hexdigest}" : entry
+    end
+
+    def resolve_plugin_file(entry)
+      candidate = resolve_in_root(entry)
+      rb_candidate = candidate.end_with?(".rb") ? candidate : "#{candidate}.rb"
+      return candidate if File.file?(candidate)
+      return rb_candidate if File.file?(rb_candidate)
+
+      $LOAD_PATH.each do |lp|
+        lp_candidate = File.join(lp, entry)
+        lp_rb = lp_candidate.end_with?(".rb") ? lp_candidate : "#{lp_candidate}.rb"
+        return lp_candidate if File.file?(lp_candidate)
+        return lp_rb if File.file?(lp_rb)
+      end
+      nil
     end
 
     def entry_matches?(entry, mutation, rel_off)
@@ -149,7 +179,7 @@ module Hurui
         killing_test: result.killing_test,
         examples_run: result.examples_run,
         error_message: result.error_message,
-        implied_by: result.implied_by
+        implied_by_probe: !result.implied_by.nil?
       }
     end
 

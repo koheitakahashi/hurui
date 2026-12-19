@@ -129,16 +129,39 @@ module Hurui
     end
 
     def run_version
+      if @argv.length == 1 && %w[-h --help].include?(@argv.first)
+        @stdout.puts "Usage: hurui version"
+        return 0
+      end
+
+      unless @argv.empty?
+        @stderr.puts "hurui: unexpected argument(s) for version: #{@argv.join(" ")}"
+        return 2
+      end
+
       @stdout.puts "hurui #{Hurui::VERSION}"
       0
     end
 
     def run_help
       idx = scan_leading_global_flags
-      subcmd = @argv[idx]
-      if subcmd && COMMANDS.include?(subcmd) && !%w[help version].include?(subcmd)
-        @argv = ["--help"]
-        return dispatch_command(subcmd)
+      rest = @argv[idx..] || []
+      if rest.length > 1
+        @stderr.puts "hurui: unexpected argument(s) for help: #{rest[1..].join(" ")}"
+        return 2
+      end
+
+      subcmd = rest.first
+      if subcmd && !%w[-h --help].include?(subcmd)
+        unless COMMANDS.include?(subcmd)
+          @stderr.puts "hurui: unknown command '#{subcmd}'"
+          return 2
+        end
+
+        unless %w[help version].include?(subcmd)
+          @argv = ["--help"]
+          return dispatch_command(subcmd)
+        end
       end
 
       @stdout.puts OptionBuilder.new(OptionBuilder.new_state).build
@@ -146,7 +169,7 @@ module Hurui
     end
 
     def run_subjects
-      config, _targets_specified = parse_run_config(banner: "Usage: hurui subjects [options] [files...]")
+      config, _targets_specified = parse_run_config(banner: "Usage: hurui subjects [options] [files...]", command: :subjects)
       return 0 if config == :early_exit
 
       config.output_targets.each do |dest|
@@ -243,16 +266,20 @@ module Hurui
       end
     end
 
-    def parse_run_config(banner:)
+    def parse_run_config(banner:, command: :run)
       state = OptionBuilder.new_state
-      parser = OptionBuilder.new(state, banner: banner).build
+      builder = OptionBuilder.new(state, banner: banner)
+      parser = command == :subjects ? builder.build_for_subjects : builder.build
       files = parser.parse(@argv)
       return handle_early_exit(state.flags[:early_exit], parser) if state.flags[:early_exit]
 
       read_stdin_files(files) if state.flags[:read_stdin]
       apply_state_arrays!(state, files)
+      state.opts_hash[:output] = nil if command == :subjects && !state.opts_hash.key?(:output)
+      state.opts_hash[:format] = :text if command == :subjects && state.formats.empty?
       targets_specified = !files.empty? || !state.opts_hash[:since].nil?
-      [Config.load(**state.opts_hash), targets_specified]
+      config = Config.load(**state.opts_hash)
+      [config, targets_specified]
     end
 
     def handle_early_exit(kind, parser)

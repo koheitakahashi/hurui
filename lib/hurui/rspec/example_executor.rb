@@ -79,6 +79,8 @@ module Hurui
       def run_example(entry)
         transition_context_stack!(entry) if entry.has_context_hooks || !@active_context_stack.empty?
         run_example_raw(entry)
+      rescue SignalException, SystemExit, NoMemoryError
+        raise
       rescue Exception => error # rubocop:disable Lint/RescueException
         [false, error]
       end
@@ -122,6 +124,8 @@ module Hurui
         passed = ex.run(instance, @null_reporter)
         exc = ex.exception
         [passed && exc.nil?, exc]
+      rescue SignalException, SystemExit, NoMemoryError
+        raise
       rescue Exception => error # rubocop:disable Lint/RescueException
         [false, error]
       end

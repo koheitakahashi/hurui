@@ -53,11 +53,13 @@ module Hurui
     def fail_fast_triggered? = @fail_fast_triggered ? true : false
     def baseline_failed? = @baseline_failed ? true : false
 
-    # Standard mutation score: killed / (killed + survived + uncovered).
+    # Standard mutation score (PITest / Stryker convention):
+    # (killed + timeouts) / (killed + timeouts + survived + uncovered).
+    # Timeouts indicate infinite loops or runaway behavior caught by test execution.
     # Returns 0.0 (rather than 1.0) if mutations existed but none could be evaluated
     # due to unresolved specs or runtime errors.
     def denominator
-      killed + survived + uncovered
+      killed + timeouts + survived + uncovered
     end
 
     def score
@@ -68,7 +70,7 @@ module Hurui
         return 1.0
       end
 
-      killed.to_f / denom
+      (killed + timeouts).to_f / denom
     end
 
     def mutations_per_second

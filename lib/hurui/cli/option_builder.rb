@@ -43,7 +43,36 @@ module Hurui
         end
       end
 
+      def build_for_subjects
+        OptionParser.new do |opts|
+          opts.banner = @banner
+          opts.separator ""
+          opts.separator "Line-range targeting: app/models/order.rb:15-30, app/models/order.rb:15"
+          opts.separator ""
+          opts.separator "Options:"
+
+          register_subject_options(opts)
+        end
+      end
+
       private
+
+      def register_subject_options(opts)
+        hash = @state.opts_hash
+        opts.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |val| hash[:config_file] = val }
+        opts.on("-r", "--require PATH", "Require Ruby file or gem before loading config (repeatable)") { |val| @state.requires << val }
+        opts.on("--since REF", "Inspect only lines changed since Git REF (e.g. origin/main)") { |val| hash[:since] = val }
+        opts.on("--git-exclude PREFIXES", Array, "Path prefixes excluded during --since Git diff (comma-separated)") { |val| hash[:git_exclude] = val }
+        opts.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |val| @state.exclude_patterns.concat(val) }
+        opts.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob; repeatable)") { |val| @state.targets << val }
+        opts.on("-f", "--format FMT", "Output format: text, json (supports FMT:FILE; repeatable)") { |val| @state.formats << val }
+        opts.on("--output FILE", "Write output to FILE instead of stdout") { |val| hash[:output] = val }
+        opts.on("--stdin", "Read target file paths from stdin") { @state.flags[:read_stdin] = true }
+        opts.on("--[no-]debug", "Emit diagnostic warnings for troubleshooting") { |val| hash[:debug] = val }
+        opts.on("-q", "--[no-]quiet", "Suppress summary footer") { |val| hash[:quiet] = val }
+        opts.on("-V", "--version", "Show version") { @state.flags[:early_exit] = :version }
+        opts.on("-h", "--help", "Show this help") { @state.flags[:early_exit] = :help }
+      end
 
       def register_execution_options(opts)
         hash = @state.opts_hash

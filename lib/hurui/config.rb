@@ -114,9 +114,12 @@ module Hurui
         merged[key] = val
       end
       cli_opts.each do |raw_key, val|
-        next if val.nil?
-
         key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
+        if val.nil?
+          merged.delete(:output) if key == :output
+          next
+        end
+
         merged[key] = if ADDITIVE_ARRAY_KEYS.include?(key) && !Array(merged[key]).empty?
                         (Array(merged[key]) + Array(val)).uniq
                       else

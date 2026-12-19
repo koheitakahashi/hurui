@@ -104,7 +104,7 @@ module Hurui
       def format_status_tag(status, use_color)
         color = case status
                 when :survived then :red
-                when :uncovered then :yellow
+                when :uncovered, :timeout then :yellow
                 else :magenta
                 end
         colorize("[#{status.to_s.upcase}]", :bold, color, enabled: use_color)

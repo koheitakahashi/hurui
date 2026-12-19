@@ -189,6 +189,17 @@ module Hurui
       end
 
       IPC.read_frame(r_io)
+    rescue IPC::FrameError, IOError, SystemCallError => error
+      @logger&.debug("Baseline IPC read failed: #{error.class}: #{error.message}")
+      {
+        ok: false,
+        baseline_duration: 0.0,
+        baseline_failures: [{ id: "baseline", error: "Baseline IPC error (#{error.class}: #{error.message})" }],
+        example_durations: [],
+        line_coverage: {},
+        instrumented_lines: {},
+        coverage_available: false
+      }
     end
 
     def reap_or_kill_child(pid, force: false)
@@ -215,6 +226,8 @@ module Hurui
         IPC.write_frame(w_io, payload)
         w_io.close
         exit!(0)
+      rescue SignalException, SystemExit, NoMemoryError
+        exit!(1)
       rescue Exception => error # rubocop:disable Lint/RescueException
         write_baseline_error(w_io, error)
         exit!(1)
