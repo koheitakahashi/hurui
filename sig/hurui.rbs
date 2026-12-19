@@ -72,6 +72,9 @@ module Hurui
     class Result < Data
       attr_reader target_files: Array[String]
       attr_reader line_ranges: Hash[String, Array[Range[Integer | Float]]]
+
+      def initialize: (target_files: Array[String], line_ranges: Hash[String, Array[Range[Integer | Float]]]) -> void
+                    | (Array[String] target_files, Hash[String, Array[Range[Integer | Float]]] line_ranges) -> void
     end
 
     def self.resolve: (
@@ -97,6 +100,8 @@ module Hurui
       attr_reader format: Symbol
       attr_reader output: String?
 
+      def initialize: (format: Symbol, output: String?) -> void
+                    | (Symbol format, String? output) -> void
       def to_spec_entry: () -> (Symbol | String)
     end
 
@@ -108,6 +113,15 @@ module Hurui
       attr_reader skip_uncovered: bool
       attr_reader probe_first: bool
 
+      def initialize: (
+        profile: Symbol,
+        enable_operators: Array[Symbol],
+        disable_operators: Array[Symbol],
+        skip_sites: Array[Symbol],
+        skip_uncovered: bool,
+        probe_first: bool
+      ) -> void
+                    | (Symbol, Array[Symbol], Array[Symbol], Array[Symbol], bool, bool) -> void
       def light?: () -> bool
       def strict?: () -> bool
       def skip_uncovered?: () -> bool
@@ -122,6 +136,13 @@ module Hurui
       attr_reader pattern: String?
       attr_reader fallback_full_suite: bool
 
+      def initialize: (
+        preload: String | false | nil,
+        mappings: Hash[String, Array[String]],
+        pattern: String?,
+        fallback_full_suite: bool
+      ) -> void
+                    | (String | false | nil, Hash[String, Array[String]], String?, bool) -> void
       def fallback_full_suite?: () -> bool
       def to_h: () -> Hash[Symbol, untyped]
     end
@@ -133,6 +154,14 @@ module Hurui
       attr_reader progress: bool
       attr_reader color: bool | Symbol
 
+      def initialize: (
+        formats: Array[OutputTarget],
+        suggest_tests: bool,
+        include_killed: bool,
+        progress: bool,
+        color: bool | Symbol
+      ) -> void
+                    | (Array[OutputTarget], bool, bool, bool, bool | Symbol) -> void
       def format: () -> Symbol
       def output_targets: () -> Array[OutputTarget]
       def suggest_tests?: () -> bool
@@ -154,7 +183,9 @@ module Hurui
       attr_reader seconds: Float?
       attr_reader factor: Float
 
-      def effective_seconds: (?Float? baseline_sec, ?worker_count: Integer) -> Float
+      def initialize: (seconds: Float?, factor: Float) -> void
+                    | (Float?, Float) -> void
+      def effective_seconds: (?Numeric? baseline_sec, ?worker_count: Integer) -> Float
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -163,6 +194,8 @@ module Hurui
       attr_reader pg_maintenance_db: String
       attr_reader sqlite_tmp_dir: String?
 
+      def initialize: (copy_workers: bool, pg_maintenance_db: String, sqlite_tmp_dir: String?) -> void
+                    | (bool, String, String?) -> void
       def copy_workers?: () -> bool
       def to_h: () -> Hash[Symbol, untyped]
     end
@@ -171,6 +204,8 @@ module Hurui
       attr_reader enabled: bool
       attr_reader dir: String
 
+      def initialize: (enabled: bool, dir: String) -> void
+                    | (bool, String) -> void
       def enabled?: () -> bool
       def to_h: () -> Hash[Symbol, untyped]
     end
@@ -220,7 +255,7 @@ module Hurui
     def progress?: () -> bool
     def excluded_path?: (String path) -> bool
     def effective_preload: () -> String?
-    def effective_timeout: (?Float? baseline_sec, ?worker_count: Integer) -> Float
+    def effective_timeout: (?Numeric? baseline_sec, ?worker_count: Integer) -> Float
     def subject_matches_target?: (untyped subject) -> bool
     def resolve_in_root: (String? path) -> String?
   end
@@ -235,6 +270,16 @@ module Hurui
     attr_reader end_line: Integer
     attr_reader disabled_operators: Array[Symbol]
 
+    def initialize: (
+      file_path: String,
+      namespace: String,
+      method_name: String,
+      singleton: boolish,
+      visibility: Symbol | String,
+      start_line: Integer,
+      end_line: Integer,
+      ?disabled_operators: Array[Symbol | String]
+    ) -> void
     def name: () -> String
     def singleton?: () -> bool
     def line_range: () -> Range[Integer]
@@ -246,6 +291,7 @@ module Hurui
       attr_reader source: String
       attr_reader operator: Symbol
 
+      def initialize: (mutator: untyped, subject: Subject, source: String, operator: Symbol) -> void
       def emit: (offset: Integer, length: Integer, replacement: String, ?whole_body: bool, ?operator: Symbol) -> untyped
       def emit_node: (untyped node, String replacement, ?whole_body: bool, ?operator: Symbol) -> untyped
       def emit_location: (untyped location, String replacement, ?whole_body: bool, ?operator: Symbol) -> untyped
@@ -258,6 +304,15 @@ module Hurui
         attr_reader light: bool
         attr_reader safe_syntax: bool
         attr_reader suggestion_hint: String
+
+        def initialize: (
+          name: Symbol,
+          description: String,
+          light: bool,
+          safe_syntax: bool,
+          suggestion_hint: String
+        ) -> void
+                      | (Symbol, String, bool, bool, String) -> void
       end
 
       CATALOG: Array[OperatorSpec]
@@ -291,6 +346,19 @@ module Hurui
     attr_reader end_line: Integer
     attr_reader whole_body: bool
 
+    def initialize: (
+      id: Integer,
+      file_path: String,
+      subject_name: String,
+      operator: Symbol,
+      offset: Integer,
+      length: Integer,
+      replacement: String,
+      line: Integer,
+      end_line: Integer,
+      whole_body: bool
+    ) -> void
+                  | (Integer, String, String, Symbol, Integer, Integer, String, Integer, Integer, bool) -> void
     def apply_to: (String source) -> String
     def diff: (untyped source_index) -> String
     def location: () -> String
@@ -299,12 +367,21 @@ module Hurui
   class MutationResult < Data
     attr_reader mutation: Mutation
     attr_reader status: Symbol
-    attr_reader duration: Float
+    attr_reader duration: Numeric
     attr_reader killing_test: String?
     attr_reader examples_run: Integer
     attr_reader error_message: String?
     attr_reader implied_by: Integer?
 
+    def initialize: (
+      mutation: Mutation,
+      status: Symbol,
+      ?duration: Numeric,
+      ?killing_test: String?,
+      ?examples_run: Integer,
+      ?error_message: String?,
+      ?implied_by: Integer?
+    ) -> void
     def killed?: () -> bool
     def survived?: () -> bool
     def uncovered?: () -> bool
@@ -326,6 +403,19 @@ module Hurui
     attr_reader fail_fast_limit: Integer?
     attr_reader min_score: Float
 
+    def initialize: (
+      results: Array[MutationResult],
+      duration: Numeric,
+      ?phases: Hash[Symbol, Numeric],
+      ?source_indices: Hash[String, untyped],
+      ?baseline_failed: boolish,
+      ?baseline_error: String?,
+      ?disabled_count: Integer,
+      ?cached_count: Integer,
+      ?fail_fast_triggered: boolish,
+      ?fail_fast_limit: Integer?,
+      ?min_score: Numeric
+    ) -> void
     def total: () -> Integer
     def killed: () -> Integer
     def survived: () -> Integer
@@ -343,7 +433,7 @@ module Hurui
     def denominator: () -> Integer
     def score: () -> Float
     def mutations_per_second: () -> Float
-    def passed?: (?min_score: Float) -> bool
+    def passed?: (?min_score: Numeric) -> bool
     def fail_fast_triggered?: () -> bool
     def baseline_failed?: () -> bool
     def to_h: (?include_killed: bool, ?include_diff: bool, ?include_suggestion: bool) -> Hash[Symbol, untyped]
@@ -386,6 +476,9 @@ module Hurui
     def initialize: (?(Symbol | String) name) ?{ (RakeTask) -> void } -> void
   end
 
+  class Railtie
+  end
+
   module Integration
     def self.register: (Symbol | String name, untyped klass) -> Symbol
     def self.unregister: (Symbol | String name) -> untyped
@@ -410,8 +503,16 @@ module Hurui
       attr_reader status: Symbol
       attr_reader killing_test: String?
       attr_reader examples_run: Integer
-      attr_reader duration: Float
+      attr_reader duration: Numeric
       attr_reader error_message: String?
+
+      def initialize: (
+        status: Symbol,
+        ?killing_test: String?,
+        ?examples_run: Integer,
+        ?duration: Numeric,
+        ?error_message: String?
+      ) -> void
     end
 
     class Base
@@ -425,6 +526,34 @@ module Hurui
       def baseline_failures: () -> Array[Hash[Symbol, untyped]]
       def example_durations: () -> Array[Float?]
       def teardown_context_hooks!: () -> void
+    end
+
+    class Rspec < Base
+      SUPPORTED_RSPEC_VERSION: untyped
+
+      attr_reader entries: Array[untyped]
+      attr_reader loaded_spec_files: Array[String]
+      attr_reader example_durations: Array[Float?]
+      attr_reader baseline_duration: Float
+      attr_reader baseline_failures: Array[Hash[Symbol, untyped]]
+
+      def self.warned_rspec_versions: () -> Hash[String, bool]
+      def self.reset_version_warnings!: () -> void
+
+      def initialize: (
+        Config config,
+        ?subject_line_ranges: Hash[untyped, untyped],
+        ?isolation: untyped,
+        ?logger: untyped
+      ) -> void
+      def prepare: (
+        config: Config,
+        ?subject_line_ranges: Hash[untyped, untyped],
+        ?isolation: untyped,
+        ?logger: untyped
+      ) -> self
+      def line_coverage: () -> Hash[untyped, untyped]
+      def run_baseline: (target_files: Array[String]) -> bool
     end
   end
 

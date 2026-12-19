@@ -10,7 +10,7 @@
 - **Statement-Level Mutant Schemata** — compiles mutations into compact `case $__hurui_m` switches so switching mutations takes nanoseconds (zero `eval`, zero method-cache churn), with last-statement deletion promotion and parse-time local-variable safety guards.
 - **Official `Example#run` In-Memory RSpec Replay** — loads spec files once, captures per-example line coverage & durations in a single pass (cooperating cleanly with `SimpleCov`), and executes covering examples via RSpec's official `Example#run` API (full compatibility with `rspec-rails`, `let`, `before`/`after`/`around`, `rspec-mocks`, `VCR`, `DatabaseCleaner`).
 - **Persistent Multi-Core Zygote Worker Pool** — forks persistent workers with Copy-on-Write memory sharing, adaptive micro-batch IPC, OS process-group timeouts (`SIGTERM -> SIGKILL`), `$__hurui_m = 0` self-healing state-contamination recovery, and fork-safe `ActiveRecord` worker DB isolation for **SQLite, PostgreSQL, and MySQL (`mysql2` / `trilogy`)** (plus `TEST_ENV_NUMBER` support).
-- **Full Core Feature Set & Reports** — `default` / `--light` profiles, `--since <git-ref>`, `file:15-30` line targeting, `--exclude`, `--target`, `--spec` / `spec_mappings` / `--fallback-full-suite`, `--skip-sites`, `--incremental` cache, `--probe-first`, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` / `github` reporters.
+- **Full Core Feature Set & Reports** — `default` / `--light` profiles, `--since <git-ref>`, `file:15-30` line targeting, `--exclude`, `--target`, `--spec` / `specs.mappings` / `--fallback-full-suite`, `--skip-sites`, `--incremental` cache, `--probe-first`, `--fail-fast`, `--suggest-tests`, and `text` / `json` / `html` / `github` reporters.
 - **First-Class Sorbet (`sorbet-runtime`) Support** — automatically preserves runtime `sig` wrappers during Schemata and fallback redefinitions, safely mutates `final!` / `sig(:final)` / `override` / `private sig` / singleton `sig` methods, skips `sig { abstract... }` stubs, and mutates only the value expression inside `T.let` / `T.cast` / `T.must` / `T.unsafe` / `T.assert_type!` (skipping `T.absurd`).
 
 ## Benchmarks
@@ -76,8 +76,8 @@ end
 - **Test Framework**: RSpec (`rspec-core` `>= 3.12, < 4.0` / `rspec-rails`). Minitest is not currently supported.
 - **Sorbet**: Tested with `sorbet-runtime` `~> 0.5`.
 - **Method Scope**: Targets statically defined `def` methods (instance, singleton, `module_function`, and `ActiveSupport::Concern` `class_methods`). Dynamically generated `define_method` bodies are skipped.
-- **Incremental Cache Scope**: `--incremental` hashes each method body, its resolved spec files, preload file, and active config/plugins. Edits to collaborator classes, shared helpers (`spec/support/**`), or factories do not automatically invalidate cached verdicts — run `hurui cache clear` when changing shared test infrastructure.
-- **Process Isolation for Programmatic Runs**: `Hurui::RspecRunner` loads specs into the current Ruby process's `RSpec.world` and uses `$__hurui_m` during execution; for repeated runs across different spec suites, invoke via CLI or `Hurui::RakeTask` (which spawns an isolated Ruby subprocess by default).
+- **Incremental Cache Scope**: `--incremental` hashes each method body, its visibility and `# hurui:disable` operators, its resolved spec files, preload file, and active config/plugin file contents. Edits to collaborator classes, shared helpers (`spec/support/**`), or factories do not automatically invalidate cached verdicts — run `hurui cache clear` when changing shared test infrastructure.
+- **Process Isolation for Programmatic Runs**: `Hurui::Integration::Rspec` loads specs into the current Ruby process's `RSpec.world` and uses `$__hurui_m` during execution; for repeated runs across different spec suites, invoke via CLI or `Hurui::RakeTask` (which spawns an isolated Ruby subprocess by default).
 
 ## Usage
 
@@ -124,39 +124,53 @@ bundle exec hurui operators --light
 - **`2`**: CLI usage, invalid option, configuration, missing file, existing `init` file (without `--force`), or environment error.
 - **`130`**: Interrupted (`SIGINT` / Ctrl-C).
 
-Mutation score is `killed / (killed + survived + uncovered)`. If mutations exist but none could be evaluated (e.g. all `unresolved` or `error`), score is `0.00%` and the run exits `1`.
+Following the PITest / Stryker convention, mutation score is `(killed + timeouts) / (killed + timeouts + survived + uncovered)` — timed-out mutants indicate runaway loops or hangs caught by test execution and are surfaced as warnings in reports for visibility. If mutations exist but none could be evaluated (e.g. all `unresolved` or `error`), score is `0.00%` and the run exits `1`.
 
-### Ruby API & Rake Integration
+### Ruby API, Rake & Rails Integration
 
 ```ruby
-# Pure programmatic execution (Config.new does not implicitly read .hurui.yml)
+# Pure programmatic execution (Config.new has zero filesystem/Git/require side effects)
 report = Hurui.run(
   "app/models/order.rb",
   min_score: 0.85,
-  disable_operators: [:symbol_literal]
+  mutation: { disable_operators: [:symbol_literal] },
+  on_progress: ->(done:, total:, result:) { warn "#{done}/#{total} (#{result.status})" }
 )
 puts format("Score: %.2f%% (%s)", report.score * 100, report.passed? ? "PASS" : "FAIL")
 
-# Load .hurui.yml explicitly and derive an immutable config with overrides
-config = Hurui::Config.load(min_score: 0.85).with(profile: :light)
+# Load .hurui.yml (and configured require: plugins) explicitly, then derive immutable overrides
+config = Hurui::Config.load(min_score: 0.85).with(mutation: { profile: :light })
 report = Hurui.run(config, target_files: ["app/models/order.rb"])
 
-# Custom reporter & operator registration (loadable via `-r` or YAML `require:`)
+# Custom reporter, operator (with metadata), and integration registration (loadable via `-r` or YAML `require:`)
 class MyReporter < Hurui::Reporter::Base
   def structured? = true
-  def render(report, io: nil) = "score=#{report.score}\n"
+  def render(report, color: false) = "score=#{report.score}\n"
 end
 Hurui.register_reporter(:custom, MyReporter)
-Hurui.register_operator(:my_op) do |def_node, ctx|
+Hurui.register_operator(
+  :my_op,
+  description: "Replace method body with nil",
+  light: false,
+  suggestion_hint: "Assert return value at %<location>s."
+) do |def_node, ctx|
   ctx.emit_node(def_node.body, "nil", whole_body: true) if def_node.body
 end
 
-# Rakefile integration (spawns an isolated Ruby subprocess by default)
+# Rakefile integration (spawns an isolated Ruby subprocess by default).
+# In Rails apps, Hurui::Railtie registers `bundle exec rake hurui` automatically
+# (unless a `:hurui` task is already defined; configure defaults via `.hurui.yml`,
+# clear with `Rake::Task[:hurui].clear`, or register a custom task name).
+# If `hurui` is required before `rails` or with `require: false`, add `require "hurui/railtie"`.
 require "hurui/rake_task"
 Hurui::RakeTask.new(:hurui) do |t|
   t.options = ["--since", "origin/main", "--min-score", "0.85"]
 end
 ```
+
+### Public API & SemVer Policy
+
+Top-level `Hurui::*` entrypoints (`Hurui.run`, `Hurui.subjects`, `Hurui::Config`, `Hurui::ConfigLoader`, `Hurui::PluginLoader`, `Hurui::TargetResolver`, `Hurui::Subject`, `Hurui::Mutation`, `Hurui::MutationResult`, `Hurui::RunReport`, `Hurui::Runner`, `Hurui::CLI`, `Hurui::Cache`, `Hurui::RakeTask`, `Hurui::Railtie`), `Hurui::Reporter::*`, `Hurui::Integration::*`, and `Hurui::Mutator::{Context,Operators}` are marked `@api public` and typed in `sig/hurui.rbs`. Domain submodules under `Hurui::Source::*`, `Hurui::Worker::*`, `Hurui::Schemata::*`, `Hurui::Runner::Planner`, and `Hurui::Support::*` are `@api private`.
 
 ### Sample Output
 
@@ -178,51 +192,72 @@ Findings (42):
 Run `bundle exec hurui init` to create `.hurui.yml` (or place it at `config/hurui.yml`):
 
 ```yaml
-profile: default            # default | light
-format: text                # text | json | html | github (or custom registered format)
-# formats:                  # optional multi-format output (overrides `format`)
-#   - text
-#   - html:tmp/hurui.html
-min_score: 0.0              # 0.0..1.0; exit 1 if score is below threshold
-jobs: null                  # default: auto-detected CPU performance cores
-require: []                 # plugin Ruby files or gems loaded before validation
-skip_uncovered: true        # mark uncovered lines without executing specs
-skip_heredoc_literals: false
-skip_sites: []              # logging, debug_output, error_messages, requires
-enable_operators: []        # optional allowlist of operator names (see `hurui operators`)
-disable_operators: []       # optional denylist of operator names (additive with CLI)
-exclude: []                 # globs or directory prefixes to skip (e.g. app/models/legacy/**)
-probe_first: false          # run method-body raise probe to skip untested methods
-stop_on_kill: true          # stop on first failing example per mutation
-incremental: false          # cache per-method verdicts under cache_dir
-cache_dir: .hurui/cache     # add `.hurui/` to your .gitignore
-fallback_to_full_suite: false
-copy_worker_databases: true # automatic SQLite/PostgreSQL/MySQL worker DB isolation
-suggest_tests: false
-spec_mappings:
-  app/models/order.rb:
-    - spec/models/order_spec.rb
-    - spec/requests/checkout_spec.rb
-  app/services/**/*.rb:     # globs and directories are also supported
-    - spec/services/
+# Top-level project settings
+require: []                   # plugin Ruby files or gems loaded before validation
+include: []                   # default target paths/directories (overridden by CLI args)
+exclude: []                   # globs or directory prefixes (e.g. app/models/legacy/**)
+min_score: 0.0                # 0.0..1.0; exit 1 if score is below threshold
+jobs: null                    # default: auto-detected CPU performance cores
+fail_fast: null               # stop after N surviving mutants
+
+mutation:
+  profile: default            # default | light
+  enable_operators: []        # optional allowlist of operator names (see `hurui operators`)
+  disable_operators: []       # optional denylist of operator names (additive with CLI)
+  skip_sites: []              # logging, debug_output, error_messages, requires, heredocs
+  skip_uncovered: true        # mark uncovered lines without executing specs
+  probe_first: false          # run method-body raise probe to skip untested methods
+
+specs:
+  preload: null               # null: auto-detect rails_helper/spec_helper, false: disable
+  mappings:
+    app/models/order.rb:
+      - spec/models/order_spec.rb
+      - spec/requests/checkout_spec.rb
+    app/services/**/*.rb:     # globs and directories are also supported
+      - spec/services/
+  pattern: null
+  fallback_full_suite: false
+
+reporting:
+  format: text                # text | json | html | github (or list like [text, html:tmp/hurui.html])
+  suggest_tests: false
+  include_killed: false
+  progress: true
+  color: auto                 # auto | true | false
+
+timeout:
+  seconds: null               # fixed timeout in seconds (null: adaptive)
+  factor: 10.0                # adaptive timeout multiplier
+
+database:
+  copy_workers: true          # automatic SQLite/PostgreSQL/MySQL worker DB isolation
+  pg_maintenance_db: postgres
+  sqlite_tmp_dir: null
+
+cache:
+  enabled: false              # cache per-method verdicts under cache.dir
+  dir: .hurui/cache           # add `.hurui/` to your .gitignore
 ```
 
 ### Key CLI Options
 
 | Flag | Description |
 | --- | --- |
-| `-c, --config FILE` | Path to a custom YAML configuration file (default: `.hurui.yml` or `config/hurui.yml`) |
-| `-r, --require PATH` | Require a Ruby file or gem before config validation (for custom reporters/operators; repeatable) |
+| `-c, --config FILE` / `--no-config` | Path to a custom YAML configuration file (default: `.hurui.yml` or `config/hurui.yml`), or ignore config files |
+| `-r, --require PATH` | Require a Ruby file or gem before config validation (for custom reporters/operators/integrations; repeatable) |
+| `--integration NAME` | Test-framework integration name (default: `rspec`) |
 | `-j, --jobs N` | Number of persistent Zygote workers (default: auto P-cores) |
-| `--profile default\|light` / `--light` | Operator profile (`default` is thorough; `--light` skips operand promotion, symbol-to-nil, and call-to-nil for faster low-noise runs) |
+| `--profile default\|light` / `--light` | Operator profile (`default` is thorough; `--light` skips operand promotion, symbol literal mutation, and call-to-nil for faster low-noise runs) |
 | `--enable-operators LIST` / `--disable-operators LIST` | Fine-grained operator allowlist/denylist (comma-separated; repeatable) |
-| `--since REF` / `--git-exclude PREFIXES` | Mutate only lines changed since Git `REF` using merge-base + untracked files (e.g. `origin/main`) |
+| `--since REF` | Mutate only lines changed since Git `REF` using merge-base + untracked files (e.g. `origin/main`) |
+| `--stdin` | Read target file paths (or `file:line` specs) from standard input, one per line |
 | `--exclude PATTERNS` | Exclude matching file globs or directory prefixes (comma-separated; repeatable; additive with YAML) |
 | `--target EXPR` | Filter subjects (`Foo#bar`, `Foo.`, `Foo*`, `source:glob`; repeatable) |
 | `--spec FILES` / `--spec-dir DIR` / `--spec-pattern GLOB` | Explicit or filtered RSpec files |
 | `--[no-]fallback-full-suite` | Fall back to `spec/**/*_spec.rb` when spec auto-resolution finds no match |
-| `--skip-sites LIST` | Skip noisy mutation sites (`logging,debug_output,error_messages,requires`; repeatable) |
-| `--[no-]skip-heredoc-literals` | Skip string mutations inside heredocs |
+| `--skip-sites LIST` | Skip noisy mutation sites (`logging,debug_output,error_messages,requires,heredocs`; repeatable) |
+| `--[no-]skip-uncovered` | Mark uncovered lines as `uncovered` without running specs (default: on) |
 | `-f, --format FMT[:FILE]` / `--output FILE` | Report format (`text`, `json`, `html`, `github`, or custom; repeatable with `FMT:FILE`) and output path |
 | `--min-score FLOAT` / `--fail-fast [N]` | CI quality gate and early-stop controls (`--fail-fast` exits `1` when triggered) |
 | `--[no-]incremental` / `--cache-dir DIR` / `--[no-]probe-first` | Digest caching (relative-offset safe) and untested-method short-circuiting |
@@ -231,11 +266,11 @@ spec_mappings:
 | `--preload FILE` / `--no-preload` | Preload helper before forking (auto-detects `rails_helper` / `spec_helper`) |
 | `--[no-]copy-worker-databases` / `--pg-maintenance-db` / `--sqlite-tmp-dir` | Automatic per-worker database cloning controls |
 | `--[no-]suggest-tests` / `--[no-]color` / `--[no-]progress` | Targeted RSpec hints, ANSI coloring (respects `NO_COLOR`), and progress bar |
-| `--[no-]include-killed` (`-v`) / `--[no-]debug` / `-q, --[no-]quiet` | Include killed mutations in text/JSON/HTML, emit debug logs & backtraces, or quiet output |
+| `--[no-]include-killed` / `--[no-]debug` / `-q, --[no-]quiet` | Include killed mutations in text/JSON/HTML, emit debug logs & backtraces, or quiet output |
 
 ## Database Isolation Prerequisites (Rails / ActiveRecord)
 
-When `-j > 1` and `copy_worker_databases: true` (the default), `hurui` clones an isolated test database for **every** worker slot (`0..N-1`) so the primary test database is never mutated or altered during a run, and cleans up all clones on exit:
+When `-j > 1` and `database.copy_workers: true` (the default), `hurui` clones an isolated test database for **every** worker slot (`0..N-1`) so the primary test database is never mutated or altered during a run, and cleans up all clones on exit:
 
 - **SQLite**: Checkpoints WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies the test DB file into an isolated temp directory per worker (works with Rails engines / dummy apps).
 - **PostgreSQL**: Terminates active sessions on the template test DB (`pg_terminate_backend`), clones via `CREATE DATABASE ... TEMPLATE ...`, and drops clones via `DROP DATABASE ... WITH (FORCE)`. Requires the test DB user to have **`CREATEDB`** privilege.
@@ -262,7 +297,7 @@ end
 ## Development
 
 ```bash
-bundle exec rake        # runs rspec, rubocop, and rbs validate
+bundle exec rake        # runs rspec, rubocop, rbs validate, and rbs:test runtime type verification
 ```
 
 ## License
