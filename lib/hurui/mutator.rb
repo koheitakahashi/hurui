@@ -17,8 +17,8 @@ module Hurui
       Operators.names
     end
 
-    def self.register_operator(name, callable = nil, &)
-      Operators.register(name, callable, &)
+    def self.register_operator(name, callable = nil, description: "", light: true, suggestion_hint: nil, &)
+      Operators.register(name, callable, description: description, light: light, suggestion_hint: suggestion_hint, &)
     end
 
     def self.unregister_operator(name)
@@ -29,18 +29,20 @@ module Hurui
       subject,
       source,
       source_index:,
+      policy: nil,
       line_ranges: nil,
       id_counter: nil,
-      light: false,
-      skip_sites: [],
-      probe_first: false,
-      enable_operators: [],
-      disable_operators: []
+      light: nil,
+      skip_sites: nil,
+      probe_first: nil,
+      enable_operators: nil,
+      disable_operators: nil
     )
       new(
         subject,
         source,
         source_index: source_index,
+        policy: policy,
         line_ranges: line_ranges,
         id_counter: id_counter,
         light: light,
@@ -55,24 +57,28 @@ module Hurui
       subject,
       source,
       source_index:,
+      policy: nil,
       line_ranges: nil,
       id_counter: nil,
-      light: false,
-      skip_sites: [],
-      probe_first: false,
-      enable_operators: [],
-      disable_operators: []
+      light: nil,
+      skip_sites: nil,
+      probe_first: nil,
+      enable_operators: nil,
+      disable_operators: nil
     )
       @subject = subject
       @source = source
       @source_index = source_index
       @line_ranges = line_ranges
       @id_counter = id_counter || [0]
-      @light = light
-      @skip_sites = skip_sites.to_h { |site| [site.to_sym, true] }
-      @probe_first = probe_first
-      @enabled_set = build_enabled_set(enable_operators)
-      @disabled_set = build_disabled_set(disable_operators, subject.disabled_operators)
+      @light = resolve_policy_option(light, policy&.light?, false)
+      effective_skip_sites = resolve_policy_option(skip_sites, policy&.skip_sites, [])
+      @skip_sites = effective_skip_sites.to_h { |site| [site.to_sym, true] }
+      @probe_first = resolve_policy_option(probe_first, policy&.probe_first?, false)
+      effective_enable = resolve_policy_option(enable_operators, policy&.enable_operators, [])
+      effective_disable = resolve_policy_option(disable_operators, policy&.disable_operators, [])
+      @enabled_set = build_enabled_set(effective_enable)
+      @disabled_set = build_disabled_set(effective_disable, subject.disabled_operators)
       @def_start = subject.start_offset
       @def_slice = nil
       heredoc_pos = source.byteindex("<<", @def_start)
@@ -140,6 +146,13 @@ module Hurui
 
     private
 
+    def resolve_policy_option(override, policy_value, default)
+      return override unless override.nil?
+      return policy_value unless policy_value.nil?
+
+      default
+    end
+
     def build_enabled_set(enable_operators)
       list = Array(enable_operators).map(&:to_sym)
       return nil if list.empty?
@@ -152,7 +165,8 @@ module Hurui
     def build_disabled_set(disable_operators, subject_disabled)
       list = Array(disable_operators).map(&:to_sym) + Array(subject_disabled).map(&:to_sym)
       if @light
-        light_excluded = @enabled_set ? (Operators::LIGHT_EXCLUDED - @enabled_set.keys) : Operators::LIGHT_EXCLUDED
+        excluded = Operators.light_excluded_names
+        light_excluded = @enabled_set ? (excluded - @enabled_set.keys) : excluded
         list.concat(light_excluded)
       end
       list.to_h { |op| [op, true] }

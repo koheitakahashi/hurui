@@ -64,8 +64,21 @@ module Hurui
 
   module Integration
     autoload :Base,            File.expand_path("hurui/integration/base", __dir__)
+    autoload :Registry,        File.expand_path("hurui/integration/registry", __dir__)
     autoload :MutationOutcome, File.expand_path("hurui/integration/base", __dir__)
     autoload :Rspec,           File.expand_path("hurui/rspec_runner", __dir__)
+
+    def self.register(name, klass)
+      Registry.register(name, klass)
+    end
+
+    def self.unregister(name)
+      Registry.unregister(name)
+    end
+
+    def self.names
+      Registry.names
+    end
   end
 
   module Rspec
@@ -108,9 +121,20 @@ module Hurui
     # @param integration [Hurui::Integration::Base, nil] optional custom test-framework integration
     # @param options [Hash] Config options (merged via {Config#with} when `config` is a {Config})
     # @return [Hurui::RunReport]
-    def run(config = nil, stderr: $stderr, integration: nil, **)
-      cfg = coerce_config(config, **)
-      Runner.new(config: cfg, stderr: stderr, integration: integration).call
+    def run(config = nil, stderr: $stderr, integration: nil, listener: nil, on_progress: nil, isolation: nil, **options)
+      if integration.is_a?(Symbol) || integration.is_a?(String)
+        options = options.merge(integration: integration)
+        integration = nil
+      end
+      cfg = coerce_config(config, **options)
+      Runner.new(
+        config: cfg,
+        stderr: stderr,
+        integration: integration,
+        listener: listener,
+        on_progress: on_progress,
+        isolation: isolation
+      ).call
     end
 
     # Extracts method subjects matching the given configuration.
@@ -146,6 +170,27 @@ module Hurui
       Reporter.formats
     end
 
+    # Registers a custom test-framework integration class for use with `--integration NAME`.
+    #
+    # @api public
+    def register_integration(name, klass)
+      Integration.register(name, klass)
+    end
+
+    # Unregisters a previously registered custom integration.
+    #
+    # @api public
+    def unregister_integration(name)
+      Integration.unregister(name)
+    end
+
+    # Returns all registered integration names.
+    #
+    # @api public
+    def integrations
+      Integration.names
+    end
+
     # Returns all built-in and registered custom mutation operator names.
     #
     # @api public
@@ -153,11 +198,11 @@ module Hurui
       Mutator.operator_names
     end
 
-    # Registers a custom mutation operator callable or block.
+    # Registers a custom mutation operator callable or block with optional metadata.
     #
     # @api public
-    def register_operator(name, callable = nil, &)
-      Mutator.register_operator(name, callable, &)
+    def register_operator(name, callable = nil, description: "", light: true, suggestion_hint: nil, &)
+      Mutator.register_operator(name, callable, description: description, light: light, suggestion_hint: suggestion_hint, &)
     end
 
     # Unregisters a previously registered custom mutation operator.

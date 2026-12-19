@@ -12,9 +12,10 @@ module Hurui
     attr_reader :entries, :loaded_spec_files, :example_durations, :baseline_duration,
                 :baseline_failures
 
-    def initialize(config, subject_line_ranges: {}, logger: nil)
+    def initialize(config, subject_line_ranges: {}, isolation: nil, logger: nil)
       super()
       @config = config
+      @isolation = isolation || DbIsolation
       @logger = logger || Logger.new(debug: config.debug?, quiet: config.quiet?)
       @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
       @executor = Rspec::ExampleExecutor.new(logger: @logger)
@@ -28,6 +29,15 @@ module Hurui
       @kill_history = Hash.new { |hash, key| hash[key] = [] }
       @line_kill_history = Hash.new { |hash, key| hash[key] = [] }
       @spec_indices_cache = {}
+    end
+
+    def prepare(config:, subject_line_ranges: {}, isolation: nil, logger: nil)
+      @config = config
+      @isolation = isolation if isolation
+      @logger = logger if logger
+      @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
+      @executor = Rspec::ExampleExecutor.new(logger: @logger)
+      super(config: config, subject_line_ranges: subject_line_ranges, logger: @logger)
     end
 
     def line_coverage
@@ -73,7 +83,7 @@ module Hurui
 
     def run_baseline_isolated(target_files:)
       Platform.ensure_fork_supported!
-      DbIsolation.before_fork(logger: @logger)
+      @isolation.before_fork(logger: @logger)
       r_io, w_io = IO.pipe
       r_io.binmode
       w_io.binmode
@@ -214,7 +224,7 @@ module Hurui
       Process.fork do
         Process.setpgrp
         r_io.close
-        DbIsolation.after_fork(worker_index: 0, total_workers: 1, logger: @logger)
+        @isolation.after_fork(worker_index: 0, total_workers: 1, logger: @logger)
         ok = run_baseline(target_files: target_files)
         cov_state = @coverage.export_state
         payload = cov_state.merge(
@@ -276,7 +286,7 @@ module Hurui
         passed, exc = @executor.run_example(entry)
         next if passed
 
-        return result_hash(:transient_error, started_at, examples_run: state[:examples_run], error_message: "#{exc.class}: #{exc.message}") if DbIsolation.transient_error?(exc)
+        return result_hash(:transient_error, started_at, examples_run: state[:examples_run], error_message: "#{exc.class}: #{exc.message}") if @isolation.transient_error?(exc)
 
         if probe_on_kill && schemata_active && !probe_clean?(entry)
           return result_hash(:poisoned, started_at, examples_run: state[:examples_run],

@@ -184,4 +184,30 @@ RSpec.describe Hurui::DbIsolation do
     expect(err_io.string).to include("primary_test")
     expect(err_io.string).to include("analytics_test")
   end
+
+  describe Hurui::DbIsolation::CleanupRegistry do
+    it "only cleans up plans owned by the current pid and continues after per-entry failures" do
+      plan_one = Object.new
+      plan_two = Object.new
+      cleaned = []
+
+      allow(Hurui::DbIsolation).to receive(:cleanup) do |plan, **|
+        cleaned << plan
+        raise StandardError, "cleanup boom" if plan.equal?(plan_one)
+      end
+
+      described_class.register(plan_one)
+      described_class.register(plan_two)
+      begin
+        described_class.cleanup_registered_plans!(current_pid: Process.pid + 999_999)
+        expect(cleaned).to be_empty
+
+        described_class.cleanup_registered_plans!(current_pid: Process.pid)
+        expect(cleaned).to contain_exactly(plan_one, plan_two)
+      ensure
+        described_class.unregister(plan_one)
+        described_class.unregister(plan_two)
+      end
+    end
+  end
 end

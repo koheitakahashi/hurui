@@ -138,7 +138,7 @@ RSpec.describe Hurui::Sorbet do
       expect { child.calc("bad") }.to raise_error(TypeError)
 
       calc_mut = muts.find { |mutation| mutation.subject_name == "HuruiSorbetChild#calc" && mutation.operator == :arithmetic_operator }
-      expect(installed[calc_mut.id]).to be(true)
+      expect(installed.schemata?(calc_mut.id)).to be(true)
       $__hurui_m = calc_mut.id
       expect(child.calc(4)).to eq(2)
 
@@ -148,7 +148,7 @@ RSpec.describe Hurui::Sorbet do
       expect { fin.score("bad") }.to raise_error(TypeError)
 
       score_nil = muts.find { |mutation| mutation.subject_name == "HuruiSorbetFinal#score" && mutation.operator == :method_body_nil }
-      expect(installed[score_nil.id]).to be(true)
+      expect(installed.schemata?(score_nil.id)).to be(true)
       $__hurui_m = score_nil.id
       expect { fin.score(10) }.to raise_error(TypeError)
 

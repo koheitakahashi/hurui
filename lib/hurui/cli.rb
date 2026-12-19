@@ -6,6 +6,7 @@ require_relative "cli/cache_command"
 require_relative "cli/init_command"
 require_relative "cli/operators_command"
 require_relative "cli/option_builder"
+require_relative "cli/progress_bar"
 
 module Hurui
   # Command-line interface for `hurui`.
@@ -224,8 +225,9 @@ module Hurui
       destinations = config.output_targets.map { |dest| [dest, Reporter.fetch(dest.format, config: config)] }
       needs_clean_stdout = destinations.any? { |dest, rep| dest.output.nil? && rep.structured? }
 
+      progress_listener = config.progress? && @stderr.tty? ? ProgressBar.new(io: @stderr) : nil
       report = with_clean_stdout_if_structured(needs_clean_stdout) do
-        Runner.new(config: config, stderr: @stderr).call
+        Runner.new(config: config, stderr: @stderr, listener: progress_listener).call
       end
 
       notice_io = needs_clean_stdout ? @stderr : @stdout

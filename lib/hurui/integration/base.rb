@@ -15,6 +15,13 @@ module Hurui
     #
     # @api public
     class Base
+      def prepare(config:, subject_line_ranges: {}, logger: nil)
+        @config = config
+        @subject_line_ranges = subject_line_ranges
+        @logger = logger
+        self
+      end
+
       def load_specs(_spec_files)
         raise NotImplementedError, "#{self.class}#load_specs must be implemented"
       end

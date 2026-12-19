@@ -21,12 +21,12 @@ module Hurui
       spec = Mutator::Operators.spec_for(mutation.operator)
       return "Add an assertion covering the behavior mutated by `#{mutation.operator}` at #{mutation.location}." unless spec
 
-      format(
-        spec.suggestion_hint,
-        subject: mutation.subject_name,
-        location: mutation.location,
-        replacement: mutation.replacement
-      )
+      replacements = {
+        "subject" => mutation.subject_name.to_s,
+        "location" => mutation.location.to_s,
+        "replacement" => mutation.replacement.to_s
+      }
+      spec.suggestion_hint.gsub(/%<(subject|location|replacement)>s/) { replacements[Regexp.last_match(1)] }
     end
   end
 end

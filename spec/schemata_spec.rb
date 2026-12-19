@@ -42,13 +42,13 @@ RSpec.describe Hurui::Schemata do
 
     last_del = muts.find { |mutation| mutation.subject_name == "HuruiSchemataSample#compute" && mutation.operator == :statement_deletion && mutation.line == 4 }
     expect(last_del).not_to be_nil
-    expect(installed[last_del.id]).to be(true)
+    expect(installed.schemata?(last_del.id)).to be(true)
 
     $__hurui_m = last_del.id
     expect(obj.compute(5)).to eq(15)
 
     dbl_mut = muts.find { |mutation| mutation.subject_name == "HuruiSchemataSample.double" && mutation.operator == :arithmetic_operator }
-    expect(installed[dbl_mut.id]).to be(true)
+    expect(installed.schemata?(dbl_mut.id)).to be(true)
     $__hurui_m = dbl_mut.id
     expect(HuruiSchemataSample.double(4)).to eq(2)
   ensure
@@ -132,12 +132,12 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiModuleFuncSample.sub(10, 3)).to eq(7)
 
     add_mut = muts.find { |mutation| mutation.subject_name == "HuruiModuleFuncSample#add" && mutation.operator == :arithmetic_operator }
-    expect(installed[add_mut.id]).to be(true)
+    expect(installed.schemata?(add_mut.id)).to be(true)
     $__hurui_m = add_mut.id
     expect(HuruiModuleFuncSample.add(10, 3)).to eq(7)
 
     sub_mut = muts.find { |mutation| mutation.subject_name == "HuruiModuleFuncSample#sub" && mutation.operator == :arithmetic_operator }
-    expect(installed[sub_mut.id]).to be(true)
+    expect(installed.schemata?(sub_mut.id)).to be(true)
     $__hurui_m = sub_mut.id
     expect(HuruiModuleFuncSample.sub(10, 3)).to eq(13)
   ensure
@@ -189,12 +189,12 @@ RSpec.describe Hurui::Schemata do
     expect(obj.fallback_build).to eq("sib-8")
 
     inst_mut = muts.find { |mutation| mutation.subject_name == "HuruiNestOuter::Inner::Target#build" && mutation.operator == :arithmetic_operator }
-    expect(installed[inst_mut.id]).to be(true)
+    expect(installed.schemata?(inst_mut.id)).to be(true)
     $__hurui_m = inst_mut.id
     expect(obj.build(10)).to eq("sib-9")
 
     sing_mut = muts.find { |mutation| mutation.subject_name == "HuruiNestOuter::Inner::Target.build_class" && mutation.operator == :arithmetic_operator }
-    expect(installed[sing_mut.id]).to be(true)
+    expect(installed.schemata?(sing_mut.id)).to be(true)
     $__hurui_m = sing_mut.id
     expect(HuruiNestOuter::Inner::Target.build_class(10)).to eq("sib-8")
 
@@ -255,7 +255,7 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiConcernSample::Host.compute(5)).to eq(15)
 
     arith = muts.find { |mutation| mutation.operator == :arithmetic_operator }
-    expect(installed[arith.id]).to be(true)
+    expect(installed.schemata?(arith.id)).to be(true)
     $__hurui_m = arith.id
     expect(HuruiConcernSample::Host.compute(5)).to eq(-5)
   ensure
@@ -316,7 +316,7 @@ RSpec.describe Hurui::Schemata do
     expect(HuruiStructHolder::BoxB.new(x: 10, w: 3).endx).to eq(13)
 
     a_mut = muts.find { |mutation| mutation.subject_name == "HuruiStructHolder::BoxA#endx" && mutation.operator == :arithmetic_operator }
-    expect(installed[a_mut.id]).to be(true)
+    expect(installed.schemata?(a_mut.id)).to be(true)
     $__hurui_m = a_mut.id
     expect(HuruiStructHolder::BoxA.new(10, 3).endx).to eq(7)
     expect(HuruiStructHolder::BoxB.new(x: 10, w: 3).endx).to eq(13)
@@ -373,11 +373,11 @@ RSpec.describe Hurui::Schemata do
     expect(obj.multi(4)).to eq(7)
 
     sub_mut = muts.find { |mutation| mutation.operator == :arithmetic_operator && mutation.line == 5 }
-    expect(installed[sub_mut.id]).to be(true)
+    expect(installed.schemata?(sub_mut.id)).to be(true)
     $__hurui_m = sub_mut.id
     expect(obj.multi(4)).to eq(13)
 
-    described_class.uninstall!(plan, installed_ids: installed)
+    described_class.uninstall!(plan, installation: installed)
     $__hurui_m = sub_mut.id
     expect(obj.multi(4)).to eq(7)
   ensure
@@ -385,11 +385,11 @@ RSpec.describe Hurui::Schemata do
     Object.send(:remove_const, :HuruiGuardSample) if defined?(HuruiGuardSample)
   end
 
-  it "registers fallbacks cleanly when Schemata.install! cannot resolve a target module" do
+  it "registers fallbacks cleanly when Schemata.install! cannot resolve a target module and retargets pre-existing fallbacks" do
     source = <<~RUBY
       class HuruiUnloadedForInstall
-        def calc(x)
-          x + 1
+        def calc(val = 1)
+          val + 1
         end
       end
     RUBY
@@ -400,10 +400,12 @@ RSpec.describe Hurui::Schemata do
     plan = described_class.build(source: source, subjects: [subj], mutations: muts)
     muts_by_id = muts.to_h { |mutation| [mutation.id, mutation] }
 
-    installed = described_class.install!(plan, mutations_by_id: muts_by_id)
-    expect(installed).to be_empty
+    installation = described_class.install!(plan, mutations_by_id: muts_by_id)
+    expect(installation.installed_ids).to be_empty
     muts.each do |mutation|
-      expect(plan.fallback_for(mutation.id)).not_to be_nil
+      fb = installation.fallback_for(mutation.id)
+      expect(fb).not_to be_nil
+      expect(fb.original_def).not_to include("$__hurui_m")
     end
   end
 end

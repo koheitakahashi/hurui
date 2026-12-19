@@ -17,20 +17,20 @@ module Hurui
     def initialize(
       config:,
       integration:,
-      schemata_plan:,
-      installed_schemata_ids:,
+      installation:,
       mutations_by_id:,
       spec_files_by_source:,
       timeout_sec:,
+      isolation: nil,
       logger: nil
     )
       @config = config
       @integration = integration
-      @schemata_plan = schemata_plan
-      @installed_schemata_ids = installed_schemata_ids
+      @installation = installation
       @mutations_by_id = mutations_by_id
       @spec_files_by_source = spec_files_by_source
       @timeout_sec = timeout_sec
+      @isolation = isolation || DbIsolation
       @logger = logger || Logger.new(debug: config.debug?, quiet: config.quiet?)
       @workers = []
       @session_active = false
@@ -46,23 +46,23 @@ module Hurui
 
       ensure_fork_supported!
       worker_count = max_workers.clamp(1, @config.effective_jobs)
-      @db_plan = DbIsolation.prepare_workers(
+      @db_plan = @isolation.prepare_workers(
         worker_count: worker_count,
         copy_worker_databases: @config.database.copy_workers?,
         config: @config,
         logger: @logger
       )
-      DbIsolation.before_fork(logger: @logger)
       @session_active = true
       @session_survived_count = 0
       @fail_fast_triggered = false
 
       begin
+        @isolation.before_fork(logger: @logger)
         worker_count.times { |slot| @workers << spawn_worker(slot, worker_count) }
         yield
       ensure
         shutdown_workers!
-        DbIsolation.cleanup(@db_plan, config: @config, logger: @logger)
+        @isolation.cleanup(@db_plan, config: @config, logger: @logger)
         @db_plan = nil
         @session_active = false
         @session_survived_count = 0
@@ -331,7 +331,7 @@ module Hurui
       pid = Process.fork do
         close_inherited_pipes(p_read, p_write)
         Process.setpgrp
-        DbIsolation.after_fork(worker_index: slot, total_workers: total_workers, plan: @db_plan, logger: @logger)
+        @isolation.after_fork(worker_index: slot, total_workers: total_workers, plan: @db_plan, logger: @logger)
         silence_worker_stdio! unless @config.debug?
         worker_loop(c_read, c_write)
       ensure
@@ -379,9 +379,9 @@ module Hurui
       mutation = @mutations_by_id[mut_id]
       spec_files = @spec_files_by_source[mutation.file_path] || []
 
-      if @installed_schemata_ids[mut_id]
+      if @installation.schemata?(mut_id)
         run_schemata_mutation(mut_id, mutation, spec_files)
-      elsif (fb = @schemata_plan.fallback_for(mut_id))
+      elsif (fb = @installation.fallback_for(mut_id))
         run_fallback_mutation(fb, mutation, spec_files)
       else
         error_payload("Mutation #{mut_id} has neither Schemata nor fallback plan")
