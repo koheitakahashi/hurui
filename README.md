@@ -1,4 +1,4 @@
-# hurui (ふるい)
+# hurui
 
 [![CI](https://github.com/koheitakahashi/hurui/actions/workflows/ci.yml/badge.svg)](https://github.com/koheitakahashi/hurui/actions/workflows/ci.yml)
 [![Gem Version](https://img.shields.io/gem/v/hurui)](https://rubygems.org/gems/hurui)
@@ -7,7 +7,7 @@
 
 **Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec), powered by Prism and Mutant Schemata.**
 
-`hurui` (ふるい = sieve) is a clean-slate, zero-native-extension mutation testing gem built specifically for speed, Rails compatibility, and high signal-to-noise fault detection:
+`hurui` is a clean-slate, zero-native-extension mutation testing gem built specifically for speed, Rails compatibility, and high signal-to-noise fault detection:
 
 - **100% Pure Ruby (Zero Rust/C build needed)** — works in any Ruby `>= 3.3` (tested on Ruby `3.3`, `3.4`, and `4.0`) CI container or teammate laptop with plain `bundle install`.
 - **Statement-Level Mutant Schemata** — compiles mutations into compact `case $__hurui_m` switches so switching mutations takes nanoseconds (zero `eval`, zero method-cache churn), preserving lexical `Module.nesting`, `def self.*` constant lookup, visibility, last-statement deletion promotion, and parse-time local-variable safety guards.

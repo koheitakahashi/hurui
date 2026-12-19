@@ -12,7 +12,7 @@ Gem::Specification.new do |spec|
 
   spec.summary = "Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec), powered by Prism and Mutant Schemata"
   spec.description = <<~DESC.tr("\n", " ").strip
-    Hurui (ふるい = sieve) is a clean-slate, Pure-Ruby, zero-native-extension mutation testing gem for Ruby & Rails (RSpec).
+    Hurui is a clean-slate, Pure-Ruby, zero-native-extension mutation testing gem for Ruby & Rails (RSpec).
     It combines Prism AST mutation generation, statement-level Mutant Schemata (nanosecond mutation switching),
     official Example#run in-memory RSpec replay, persistent multi-core Zygote workers with automatic SQLite/PostgreSQL/MySQL
     worker database isolation, and first-class Sorbet (sorbet-runtime) compatibility.

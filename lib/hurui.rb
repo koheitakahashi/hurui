@@ -2,7 +2,7 @@
 
 require_relative "hurui/version"
 
-# Hurui (ふるい = sieve) — Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec).
+# Hurui — Fast, Pure-Ruby mutation testing for Ruby & Rails (RSpec).
 #
 # @api public
 module Hurui
