@@ -276,10 +276,10 @@ module Hurui
 
       def skip_call_site?(node)
         name = node.name
-        return true if @mutator.skip_site?("logging") && Operators::LOGGING_METHODS.include?(name) && logger_receiver?(node.receiver)
-        return true if @mutator.skip_site?("debug_output") && node.receiver.nil? && Operators::DEBUG_OUTPUT_METHODS.include?(name)
-        return true if @mutator.skip_site?("error_messages") && node.receiver.nil? && Operators::ERROR_RAISE_METHODS.include?(name)
-        return true if @mutator.skip_site?("requires") && node.receiver.nil? && Operators::REQUIRE_METHODS.include?(name)
+        return true if @mutator.skip_site?(:logging) && Operators::LOGGING_METHODS.include?(name) && logger_receiver?(node.receiver)
+        return true if @mutator.skip_site?(:debug_output) && node.receiver.nil? && Operators::DEBUG_OUTPUT_METHODS.include?(name)
+        return true if @mutator.skip_site?(:error_messages) && node.receiver.nil? && Operators::ERROR_RAISE_METHODS.include?(name)
+        return true if @mutator.skip_site?(:requires) && node.receiver.nil? && Operators::REQUIRE_METHODS.include?(name)
 
         false
       end

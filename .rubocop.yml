@@ -30,8 +30,6 @@ Style/Documentation:
 
 Metrics/MethodLength:
   Max: 45
-  Exclude:
-    - "lib/hurui/reporter/html.rb"
 
 Metrics/ClassLength:
   Max: 350
@@ -41,8 +39,6 @@ Metrics/ModuleLength:
 
 Metrics/AbcSize:
   Max: 55
-  Exclude:
-    - "lib/hurui/reporter/html.rb"
 
 Metrics/CyclomaticComplexity:
   Max: 16

@@ -99,17 +99,12 @@ module Hurui
     end
 
     def plan_subject(subject, file, source, index, file_line_ranges, resolved_specs, plan, id_counter)
-      mut_cfg = @config.mutation
       muts = Mutator.generate(
         subject, source,
         source_index: index,
+        policy: @config.mutation,
         line_ranges: file_line_ranges,
-        id_counter: id_counter,
-        light: mut_cfg.light?,
-        skip_sites: mut_cfg.skip_sites,
-        probe_first: mut_cfg.probe_first?,
-        enable_operators: mut_cfg.enable_operators,
-        disable_operators: mut_cfg.disable_operators
+        id_counter: id_counter
       )
       return if muts.empty?
 

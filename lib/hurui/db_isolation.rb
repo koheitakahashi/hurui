@@ -6,6 +6,7 @@ require "yaml"
 require_relative "db_isolation/adapters/sqlite"
 require_relative "db_isolation/adapters/postgresql"
 require_relative "db_isolation/adapters/mysql"
+require_relative "db_isolation/cleanup_registry"
 
 module Hurui
   # First-class multi-worker database isolation for Rails / ActiveRecord across
@@ -64,6 +65,12 @@ module Hurui
 
       return nil unless copy_worker_databases
 
+      plan = prepare_adapter_plan(kind, cfg, worker_count, config, log)
+      CleanupRegistry.register(plan, config: config, logger: log) if plan
+      plan
+    end
+
+    def prepare_adapter_plan(kind, cfg, worker_count, config, log)
       db_cfg = config&.database
       token = SecureRandom.hex(4)
       case kind
@@ -118,6 +125,7 @@ module Hurui
     def cleanup(plan, config: nil, stderr: $stderr, logger: nil)
       return unless plan
 
+      CleanupRegistry.unregister(plan)
       log = logger || Logger.new(io: stderr, debug: config&.debug? || false, quiet: config&.quiet? || false)
       case plan.adapter_kind
       when :sqlite

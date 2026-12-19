@@ -140,6 +140,23 @@ RSpec.describe "Hurui Reporters" do
       html_unres = described_class.new(config: cfg).render(rep_with_unres)
       expect(html_unres).to include("Actionable (1)")
     end
+
+    it "renders UTF-8 HTML templates cleanly even when Encoding.default_external is US-ASCII" do
+      require "open3"
+      require "rbconfig"
+
+      script = <<~RUBY
+        require "hurui"
+        cfg = Hurui::Config.new(reporting: { format: :html })
+        rep = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "failed — 日本語")
+        out = Hurui::Reporter::Html.new(config: cfg).render(rep)
+        puts out.encoding.name
+      RUBY
+      lib_dir = File.expand_path("../lib", __dir__)
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-EUS-ASCII", "-I#{lib_dir}", "-e", script)
+      expect(status.exitstatus).to eq(0), stderr
+      expect(stdout.strip).to eq("UTF-8")
+    end
   end
 
   describe "Hurui.register_reporter and RunReport pass/fail semantics" do

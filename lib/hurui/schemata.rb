@@ -24,6 +24,11 @@ module Hurui
       def fallback_for(mutation_id) = fallbacks[mutation_id]
     end
 
+    Installation = Data.define(:installed_ids, :fallbacks) do
+      def schemata?(mutation_id) = installed_ids.key?(mutation_id)
+      def fallback_for(mutation_id) = fallbacks[mutation_id]
+    end
+
     def self.build(source:, subjects:, mutations:)
       new(source: source, subjects: subjects, mutations: mutations).build
     end

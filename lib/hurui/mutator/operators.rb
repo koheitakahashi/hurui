@@ -148,22 +148,26 @@ module Hurui
 
       class << self
         def spec_for(name)
-          SPECS_BY_NAME[name.to_sym]
+          key = name.to_sym
+          SPECS_BY_NAME[key] || MUTEX.synchronize { custom_specs[key] }
         end
 
         def names
           MUTEX.synchronize { (ALL + custom_operators.keys).uniq }
         end
 
-        def custom_operators
-          @custom_operators ||= {}
+        def light_excluded_names
+          MUTEX.synchronize do
+            custom_excluded = custom_specs.values.reject(&:light).map(&:name)
+            (LIGHT_EXCLUDED + custom_excluded).uniq
+          end
         end
 
         def custom_operator_entries
           MUTEX.synchronize { custom_operators.dup }
         end
 
-        def register(name, callable = nil, &block)
+        def register(name, callable = nil, description: "", light: true, suggestion_hint: nil, &block)
           op_name = name.to_sym
           handler = callable || block
           raise ConfigurationError, "Custom operator #{op_name} requires a callable or block" unless handler.respond_to?(:call)
@@ -172,16 +176,38 @@ module Hurui
                   "Cannot override built-in operator '#{op_name}'; register a custom name and disable '#{op_name}' via `disable_operators`"
           end
 
-          MUTEX.synchronize { custom_operators[op_name] = handler }
+          hint = suggestion_hint || "Add an assertion covering the behavior mutated by `#{op_name}` at %<location>s."
+          spec = OperatorSpec.new(op_name, description.to_s, light ? true : false, false, hint.to_s)
+          MUTEX.synchronize do
+            custom_operators[op_name] = handler
+            custom_specs[op_name] = spec
+          end
           op_name
         end
 
         def unregister(name)
-          MUTEX.synchronize { custom_operators.delete(name.to_sym) }
+          key = name.to_sym
+          MUTEX.synchronize do
+            custom_specs.delete(key)
+            custom_operators.delete(key)
+          end
         end
 
         def reset!
-          MUTEX.synchronize { custom_operators.clear }
+          MUTEX.synchronize do
+            custom_operators.clear
+            custom_specs.clear
+          end
+        end
+
+        private
+
+        def custom_operators
+          @custom_operators ||= {}
+        end
+
+        def custom_specs
+          @custom_specs ||= {}
         end
       end
     end

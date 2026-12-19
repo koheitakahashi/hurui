@@ -81,6 +81,7 @@ module Hurui
         opts.on("-c", "--config FILE", "Path to YAML configuration file (default: .hurui.yml)") { |val| @state.flags[:config_file] = val }
         opts.on("--no-config", "Ignore .hurui.yml / config/hurui.yml") { @state.flags[:skip_config_file] = true }
         opts.on("-r", "--require PATH", "Require Ruby file or gem before loading config (repeatable)") { |val| @state.requires << val }
+        opts.on("--integration NAME", "Test framework integration (default: rspec)") { |val| hash[:integration] = val.to_sym }
         opts.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto P-cores)") { |val| hash[:jobs] = val }
         opts.on("-t", "--timeout SEC", Float, "Per-mutation fixed timeout in seconds") { |val| @state.timeout[:seconds] = val }
         opts.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |val| @state.timeout[:factor] = val }

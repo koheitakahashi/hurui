@@ -75,6 +75,7 @@ module Hurui
       min_score: 0.0,
       jobs: nil,
       fail_fast: nil,
+      integration: :rspec,
       target_files: [].freeze,
       line_ranges: {}.freeze,
       since: nil,
@@ -92,7 +93,7 @@ module Hurui
       mutation: %i[skip_sites disable_operators].freeze
     }.freeze
 
-    attr_reader :root, :require, :include, :exclude, :min_score, :jobs, :fail_fast,
+    attr_reader :root, :require, :include, :exclude, :min_score, :jobs, :fail_fast, :integration,
                 :target_files, :line_ranges, :since, :targets, :spec_files,
                 :baseline, :debug, :quiet,
                 :mutation, :specs, :reporting, :timeout, :database, :cache
@@ -148,6 +149,7 @@ module Hurui
         min_score: @min_score,
         jobs: @jobs,
         fail_fast: @fail_fast,
+        integration: @integration,
         target_files: @target_files,
         line_ranges: @line_ranges,
         since: @since,
@@ -265,6 +267,7 @@ module Hurui
       @min_score = parse_float(merged[:min_score], key: :min_score)
       @jobs = merged[:jobs].nil? ? nil : parse_integer(merged[:jobs], key: :jobs)
       @fail_fast = merged[:fail_fast].nil? ? nil : parse_integer(merged[:fail_fast], key: :fail_fast)
+      @integration = parse_symbol(merged[:integration], key: :integration)
       @target_files = freeze_string_list(merged[:target_files], key: :target_files)
       @line_ranges = normalize_line_ranges(merged[:line_ranges])
       @since = parse_optional_string(merged[:since], key: :since)
@@ -376,6 +379,9 @@ module Hurui
         next if Reporter::Registry.registered?(dest.format)
 
         raise ConfigurationError, "Invalid format '#{dest.format}'. Expected one of: #{Reporter::Registry.formats.join(", ")}"
+      end
+      unless Integration::Registry.registered?(@integration)
+        raise ConfigurationError, "Invalid integration '#{@integration}'. Expected one of: #{Integration::Registry.names.join(", ")}"
       end
       raise ConfigurationError, "Invalid profile '#{@mutation.profile}'. Expected one of: #{VALID_PROFILES.join(", ")}" unless VALID_PROFILES.include?(@mutation.profile)
 

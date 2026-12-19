@@ -77,32 +77,7 @@ module Hurui
       end
 
       def kill_process_group(pid)
-        return unless pid
-
-        begin
-          Process.kill("-TERM", pid)
-        rescue StandardError
-          nil
-        end
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.15
-        loop do
-          return if Process.waitpid(pid, Process::WNOHANG)
-          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-
-          sleep(0.01)
-        end
-        begin
-          Process.kill("-KILL", pid)
-        rescue StandardError
-          nil
-        end
-        begin
-          Process.waitpid(pid)
-        rescue StandardError
-          nil
-        end
-      rescue Errno::ECHILD, Errno::ESRCH
-        nil
+        Platform.kill_process_group(pid, grace: 0.15)
       end
     end
   end

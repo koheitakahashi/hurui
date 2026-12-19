@@ -6,11 +6,14 @@ module Hurui
   #
   # @api public
   class Runner
-    def initialize(config:, stderr: $stderr, integration: nil)
+    def initialize(config:, stderr: $stderr, integration: nil, listener: nil, on_progress: nil, isolation: nil)
       @config = config
       @stderr = stderr
       @logger = Logger.new(io: stderr, debug: config.debug?, quiet: config.quiet?)
       @integration = integration
+      @listener = listener
+      @on_progress = on_progress
+      @isolation = isolation || DbIsolation
       PluginLoader.load!(config.require, root: config.root) unless config.require.empty?
       @planner = Planner.new(config: config, logger: @logger)
     end
@@ -73,13 +76,34 @@ module Hurui
     end
 
     def build_integration(ctx)
-      return @integration if @integration
-
       subject_line_ranges = {}
       ctx.subjects_by_file.each do |file, list|
         list.each { |subj| subject_line_ranges[[file, subj.name]] = subj.line_range }
       end
-      RspecRunner.new(@config, subject_line_ranges: subject_line_ranges, logger: @logger)
+
+      if @integration && !@integration.is_a?(Symbol) && !@integration.is_a?(String)
+        prepare_custom_integration(@integration, subject_line_ranges)
+        return @integration
+      end
+
+      name = @integration || @config.integration
+      Integration::Registry.fetch(
+        name,
+        config: @config,
+        subject_line_ranges: subject_line_ranges,
+        isolation: @isolation,
+        logger: @logger
+      )
+    end
+
+    def prepare_custom_integration(instance, subject_line_ranges)
+      return unless instance.respond_to?(:prepare)
+
+      if instance.is_a?(RspecRunner)
+        instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, isolation: @isolation, logger: @logger)
+      else
+        instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, logger: @logger)
+      end
     end
 
     def load_and_run_baseline(runner, ctx, phases, phase_start, total_t0)
@@ -133,7 +157,7 @@ module Hurui
 
       merged_plan = build_merged_schemata_plan(ctx.sources_by_file, ctx.subjects_by_file, runnable_mutations)
       mutations_by_id = runnable_mutations.to_h { |mutation| [mutation.id, mutation] }
-      installed_ids = Schemata.install!(merged_plan, mutations_by_id: mutations_by_id, logger: @logger, root: @config.root)
+      installation = Schemata.install!(merged_plan, mutations_by_id: mutations_by_id, logger: @logger, root: @config.root)
 
       begin
         worker_count = [@config.effective_jobs, runnable_mutations.length].min
@@ -142,18 +166,18 @@ module Hurui
         pool = WorkerPool.new(
           config: @config,
           integration: runner,
-          schemata_plan: merged_plan,
-          installed_schemata_ids: installed_ids,
+          installation: installation,
           mutations_by_id: mutations_by_id,
           spec_files_by_source: ctx.spec_files_by_source,
           timeout_sec: timeout_sec,
+          isolation: @isolation,
           logger: @logger
         )
 
         results = execute_with_optional_probe(pool, runnable_mutations)
         [results, pool.fail_fast_triggered?]
       ensure
-        Schemata.uninstall!(merged_plan, installed_ids: installed_ids, logger: @logger)
+        Schemata.uninstall!(merged_plan, installation: installation, logger: @logger)
       end
     end
 
@@ -201,23 +225,22 @@ module Hurui
     def execute_with_optional_probe(pool, all_mutations)
       total = all_mutations.length
       done = 0
-      show_progress = @config.progress? && @stderr.tty?
 
-      progress_cb = lambda do |_res|
+      progress_cb = lambda do |res|
         done += 1
-        render_progress(done, total) if show_progress && (done == total || (done % 10).zero?)
+        notify_progress(res, done, total)
       end
 
-      unless @config.mutation.probe_first?
-        res = pool.execute(all_mutations, &progress_cb)
-        @stderr.puts if show_progress
-        return res
+      if @config.mutation.probe_first?
+        execute_probe_then_regular(pool, all_mutations, progress_cb)
+      else
+        pool.execute(all_mutations, &progress_cb)
       end
-
-      execute_probe_then_regular(pool, all_mutations, progress_cb, show_progress)
+    ensure
+      safe_listener_call(:on_execution_finish)
     end
 
-    def execute_probe_then_regular(pool, all_mutations, progress_cb, show_progress)
+    def execute_probe_then_regular(pool, all_mutations, progress_cb)
       probes, regular = all_mutations.partition { |mutation| mutation.operator == :method_body_raise }
       probe_results = nil
       implied = []
@@ -247,14 +270,24 @@ module Hurui
         regular_results = pool.execute(to_run, &progress_cb)
       end
 
-      @stderr.puts if show_progress
       probe_results + implied + regular_results
     end
 
-    def render_progress(done, total)
-      pct = total.positive? ? (done * 100.0 / total) : 100.0
-      @stderr.print(format("\r[hurui] %<done>d/%<total>d (%<pct>.1f%%)", done: done, total: total, pct: pct))
-      @stderr.flush
+    def notify_progress(result, done, total)
+      safe_listener_call(:on_mutation_result, result, done: done, total: total)
+      return unless @on_progress
+
+      @on_progress.call(done: done, total: total, result: result)
+    rescue StandardError => error
+      @logger.debug("on_progress callback failed: #{error.class}: #{error.message}")
+    end
+
+    def safe_listener_call(method_name, *, **)
+      return unless @listener.respond_to?(method_name)
+
+      @listener.public_send(method_name, *, **)
+    rescue StandardError => error
+      @logger.debug("Listener##{method_name} failed: #{error.class}: #{error.message}")
     end
   end
 end

@@ -14,34 +14,44 @@ module Hurui
       def install!(plan, mutations_by_id: nil, logger: nil, root: nil)
         $__hurui_m = 0
         installed_ids = {}
+        fallbacks = plan.fallbacks.dup
 
-        plan.compiled_methods.each do |cm|
-          target_mod = resolve_or_load_target_module(cm, root: root, logger: logger)
-          unless target_mod
-            register_failed_fallbacks!(plan, cm, mutations_by_id)
-            logger&.debug("Schemata skipped #{cm.subject_name}: could not resolve #{cm.namespace}")
-            next
+        begin
+          plan.compiled_methods.each do |cm|
+            install_compiled_method!(cm, installed_ids, fallbacks, mutations_by_id: mutations_by_id, logger: logger, root: root)
           end
-
-          begin
-            eval_def_in_module(
-              target_mod, cm.source, cm.method_name, cm.visibility, cm.singleton, cm.file_path, cm.start_line,
-              lexical_nesting: cm.lexical_nesting, logger: logger
-            )
-            cm.mutation_ids.each { |id| installed_ids[id] = true }
-          rescue StandardError => error
-            logger&.warn("Schemata install failed for #{cm.subject_name} (#{error.class}: #{error.message}); using fallback.")
-            register_failed_fallbacks!(plan, cm, mutations_by_id)
-          end
+        rescue Exception # rubocop:disable Lint/RescueException
+          uninstall!(plan, installed_ids: installed_ids, logger: logger) unless installed_ids.empty?
+          raise
         end
 
-        installed_ids
+        Schemata::Installation.new(installed_ids: installed_ids.freeze, fallbacks: fallbacks.freeze)
       end
 
-      def uninstall!(plan, installed_ids: nil, logger: nil)
+      def install_compiled_method!(compiled, installed_ids, fallbacks, mutations_by_id:, logger:, root:)
+        target_mod = resolve_or_load_target_module(compiled, root: root, logger: logger)
+        unless target_mod
+          register_failed_fallbacks!(fallbacks, compiled, mutations_by_id)
+          logger&.debug("Schemata skipped #{compiled.subject_name}: could not resolve #{compiled.namespace}")
+          return
+        end
+
+        eval_def_in_module(
+          target_mod, compiled.source, compiled.method_name, compiled.visibility, compiled.singleton,
+          compiled.file_path, compiled.start_line,
+          lexical_nesting: compiled.lexical_nesting, logger: logger
+        )
+        compiled.mutation_ids.each { |id| installed_ids[id] = true }
+      rescue StandardError, ScriptError => error
+        logger&.warn("Schemata install failed for #{compiled.subject_name} (#{error.class}: #{error.message}); using fallback.")
+        register_failed_fallbacks!(fallbacks, compiled, mutations_by_id)
+      end
+
+      def uninstall!(plan, installed_ids: nil, installation: nil, logger: nil)
         $__hurui_m = 0
+        ids = installed_ids || installation&.installed_ids
         plan.compiled_methods.each do |cm|
-          next if installed_ids && cm.mutation_ids.none? { |id| installed_ids[id] }
+          next if ids && cm.mutation_ids.none? { |id| ids[id] }
 
           target_mod = resolve_target_module(cm.namespace, cm.singleton)
           next unless target_mod
@@ -92,12 +102,12 @@ module Hurui
         resolve_target_module(compiled_method.namespace, compiled_method.singleton)
       end
 
-      def register_failed_fallbacks!(plan, compiled_method, mutations_by_id)
+      def register_failed_fallbacks!(fallbacks, compiled_method, mutations_by_id)
+        orig_def = compiled_method.original_source
+        retarget_existing_fallbacks!(fallbacks, compiled_method, orig_def)
         return unless mutations_by_id
 
-        orig_def = compiled_method.original_source
         compiled_method.mutation_ids.each do |mut_id|
-          plan.schemata_ids.delete(mut_id)
           mut = mutations_by_id[mut_id]
           next unless mut
 
@@ -107,11 +117,23 @@ module Hurui
           mut_def = SourceSplice.apply(orig_def, rel_off, mut.length, mut.replacement)
           next unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
-          plan.fallbacks[mut_id] = DefFallback.new(
+          fallbacks[mut_id] = DefFallback.new(
             mutation_id: mut_id, namespace: compiled_method.namespace, lexical_nesting: compiled_method.lexical_nesting,
             method_name: compiled_method.method_name, singleton: compiled_method.singleton, visibility: compiled_method.visibility,
             file_path: compiled_method.file_path, start_line: compiled_method.start_line, mutated_def: mut_def, original_def: orig_def
           )
+        end
+      end
+
+      def retarget_existing_fallbacks!(fallbacks, compiled_method, orig_def)
+        fallbacks.each do |mut_id, fb|
+          next unless fb.file_path == compiled_method.file_path &&
+                      fb.namespace == compiled_method.namespace &&
+                      fb.method_name == compiled_method.method_name &&
+                      fb.singleton == compiled_method.singleton &&
+                      fb.original_def == compiled_method.source
+
+          fallbacks[mut_id] = fb.with(original_def: orig_def)
         end
       end
 

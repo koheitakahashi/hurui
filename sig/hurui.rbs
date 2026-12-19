@@ -29,13 +29,30 @@ module Hurui
     def each_line: () { (String) -> untyped } -> untyped
   end
 
-  def self.run: (?(Config | String | Array[String])? config, ?stderr: _OutputStream, ?integration: Integration::Base?, **untyped options) -> RunReport
+  def self.run: (
+    ?(Config | String | Array[String])? config,
+    ?stderr: _OutputStream,
+    ?integration: (Integration::Base | Symbol | String)?,
+    ?listener: untyped,
+    ?on_progress: untyped,
+    ?isolation: untyped,
+    **untyped options
+  ) -> RunReport
   def self.subjects: (?(Config | String | Array[String])? config, ?stderr: _OutputStream, **untyped options) -> Array[Subject]
   def self.register_reporter: (Symbol | String name, untyped klass) -> Symbol
   def self.unregister_reporter: (Symbol | String name) -> untyped
   def self.reporters: () -> Array[Symbol]
+  def self.register_integration: (Symbol | String name, untyped klass) -> Symbol
+  def self.unregister_integration: (Symbol | String name) -> untyped
+  def self.integrations: () -> Array[Symbol]
   def self.operators: () -> Array[Symbol]
-  def self.register_operator: (Symbol | String name, ?untyped callable) ?{ (untyped, Mutator::Context) -> void } -> Symbol
+  def self.register_operator: (
+    Symbol | String name,
+    ?untyped callable,
+    ?description: String,
+    ?light: bool,
+    ?suggestion_hint: String?
+  ) ?{ (untyped, Mutator::Context) -> void } -> Symbol
   def self.unregister_operator: (Symbol | String name) -> untyped
 
   module PluginLoader
@@ -171,6 +188,7 @@ module Hurui
     attr_reader min_score: Float
     attr_reader jobs: Integer?
     attr_reader fail_fast: Integer?
+    attr_reader integration: Symbol
     attr_reader target_files: Array[String]
     attr_reader line_ranges: Hash[String, Array[Range[Integer | Float]]]
     attr_reader since: String?
@@ -248,7 +266,14 @@ module Hurui
 
       def self.spec_for: (Symbol | String name) -> OperatorSpec?
       def self.names: () -> Array[Symbol]
-      def self.register: (Symbol | String name, ?untyped callable) ?{ (untyped, Context) -> void } -> Symbol
+      def self.light_excluded_names: () -> Array[Symbol]
+      def self.register: (
+        Symbol | String name,
+        ?untyped callable,
+        ?description: String,
+        ?light: bool,
+        ?suggestion_hint: String?
+      ) ?{ (untyped, Context) -> void } -> Symbol
       def self.unregister: (Symbol | String name) -> untyped
       def self.reset!: () -> void
     end
@@ -325,7 +350,14 @@ module Hurui
   end
 
   class Runner
-    def initialize: (config: Config, ?stderr: _OutputStream, ?integration: Integration::Base?) -> void
+    def initialize: (
+      config: Config,
+      ?stderr: _OutputStream,
+      ?integration: (Integration::Base | Symbol | String)?,
+      ?listener: untyped,
+      ?on_progress: untyped,
+      ?isolation: untyped
+    ) -> void
     def extract_subjects: () -> Array[Subject]
     def call: () -> RunReport
   end
@@ -355,6 +387,25 @@ module Hurui
   end
 
   module Integration
+    def self.register: (Symbol | String name, untyped klass) -> Symbol
+    def self.unregister: (Symbol | String name) -> untyped
+    def self.names: () -> Array[Symbol]
+
+    module Registry
+      def self.register: (Symbol | String name, untyped klass) -> Symbol
+      def self.unregister: (Symbol | String name) -> untyped
+      def self.reset!: () -> void
+      def self.names: () -> Array[Symbol]
+      def self.registered?: (Symbol | String name) -> bool
+      def self.fetch: (
+        Symbol | String name,
+        config: Config,
+        ?subject_line_ranges: Hash[untyped, untyped],
+        ?logger: untyped,
+        ?isolation: untyped
+      ) -> Base
+    end
+
     class MutationOutcome < Data
       attr_reader status: Symbol
       attr_reader killing_test: String?
@@ -364,6 +415,7 @@ module Hurui
     end
 
     class Base
+      def prepare: (config: Config, ?subject_line_ranges: Hash[untyped, untyped], ?logger: untyped) -> self
       def load_specs: (Array[String] spec_files) -> Integer
       def run_baseline_isolated: (target_files: Array[String]) -> bool
       def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> MutationOutcome
