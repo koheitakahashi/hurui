@@ -408,4 +408,143 @@ RSpec.describe Hurui::Schemata do
       expect(fb.original_def).not_to include("$__hurui_m")
     end
   end
+
+  it "executes Schemata mutations for UTF-8 literals, endless methods, class << self, safe navigation, rescue/ensure, and control flow" do
+    source = <<~RUBY
+      # frozen_string_literal: true
+
+      class HuruiRuntimeOpsSample
+        attr_reader :ensure_ran
+
+        def endless_inc(val) = val + 1
+
+        def utf8_label(name)
+          "ようこそ" + ": \#{name}"
+        end
+
+        def safe_upcase(obj)
+          obj&.upcase
+        end
+
+        def range_size
+          (1..3).to_a.length
+        end
+
+        def memoized(val)
+          cached = val
+          cached ||= 99
+          cached
+        end
+
+        def safe_divide(num, den)
+          num / den
+        rescue ZeroDivisionError
+          0
+        ensure
+          @ensure_ran = true
+        end
+
+        def sum_positive(items)
+          total = 0
+          items.each do |val|
+            next if val < 0
+
+            total += val
+          end
+          total
+        end
+
+        class << self
+          def sort_copy(items)
+            copy = items.dup
+            copy.sort!
+            copy
+          end
+        end
+      end
+    RUBY
+
+    Object.class_eval(source)
+    index = Hurui::Source::Index.new(source)
+    subjects = Hurui::Source::SubjectExtractor.extract("runtime_ops.rb", source, source_index: index)
+    counter = [0]
+    muts = subjects.flat_map { |subj| Hurui::Mutator.generate(subj, source, source_index: index, id_counter: counter) }
+
+    plan = described_class.build(source: source, subjects: subjects, mutations: muts)
+    installed = described_class.install!(plan)
+
+    sample = HuruiRuntimeOpsSample.new
+    $__hurui_m = 0
+    expect(sample.endless_inc(5)).to eq(6)
+    expect(sample.utf8_label("太郎")).to eq("ようこそ: 太郎")
+    expect(sample.safe_upcase(nil)).to be_nil
+    expect(sample.range_size).to eq(3)
+    expect(sample.memoized(7)).to eq(7)
+    expect(sample.safe_divide(10, 0)).to eq(0)
+    expect(sample.ensure_ran).to be(true)
+    expect(sample.sum_positive([-2, 3, 4])).to eq(7)
+    expect(HuruiRuntimeOpsSample.sort_copy([3, 1, 2])).to eq([1, 2, 3])
+
+    endless_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#endless_inc" && mut.operator == :arithmetic_operator }
+    expect(installed.schemata?(endless_mut.id)).to be(false)
+    endless_fb = installed.fallback_for(endless_mut.id)
+    expect(endless_fb).not_to be_nil
+    described_class.apply_fallback(endless_fb)
+    expect(sample.endless_inc(5)).to eq(4)
+    described_class.restore_fallback(endless_fb)
+    expect(sample.endless_inc(5)).to eq(6)
+
+    utf8_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#utf8_label" && mut.operator == :string_literal }
+    expect(installed.schemata?(utf8_mut.id)).to be(true)
+    $__hurui_m = utf8_mut.id
+    expect(sample.utf8_label("太郎")).to eq(": 太郎")
+
+    safe_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#safe_upcase" && mut.operator == :safe_navigation }
+    expect(installed.schemata?(safe_mut.id)).to be(true)
+    $__hurui_m = safe_mut.id
+    expect { sample.safe_upcase(nil) }.to raise_error(NoMethodError)
+
+    range_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#range_size" && mut.operator == :range_operator }
+    expect(installed.schemata?(range_mut.id)).to be(true)
+    $__hurui_m = range_mut.id
+    expect(sample.range_size).to eq(2)
+
+    or_assign_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#memoized" && mut.operator == :or_assign_to_assign }
+    expect(installed.schemata?(or_assign_mut.id)).to be(true)
+    $__hurui_m = or_assign_mut.id
+    expect(sample.memoized(7)).to eq(99)
+
+    $__hurui_m = 0
+    rescue_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#safe_divide" && mut.operator == :rescue_body_raise }
+    rescue_fb = installed.fallback_for(rescue_mut.id)
+    expect(rescue_fb).not_to be_nil
+    described_class.apply_fallback(rescue_fb)
+    expect { sample.safe_divide(10, 0) }.to raise_error(ZeroDivisionError)
+    described_class.restore_fallback(rescue_fb)
+    expect(sample.safe_divide(10, 0)).to eq(0)
+
+    ensure_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#safe_divide" && mut.operator == :ensure_removal }
+    ensure_fb = installed.fallback_for(ensure_mut.id)
+    expect(ensure_fb).not_to be_nil
+    fresh = HuruiRuntimeOpsSample.new
+    described_class.apply_fallback(ensure_fb)
+    expect(fresh.safe_divide(10, 2)).to eq(5)
+    expect(fresh.ensure_ran).to be_nil
+    described_class.restore_fallback(ensure_fb)
+    expect(fresh.safe_divide(10, 2)).to eq(5)
+    expect(fresh.ensure_ran).to be(true)
+
+    next_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample#sum_positive" && mut.operator == :control_flow_removal }
+    expect(installed.schemata?(next_mut.id)).to be(true)
+    $__hurui_m = next_mut.id
+    expect(sample.sum_positive([-2, 3, 4])).to eq(5)
+
+    bang_mut = muts.find { |mut| mut.subject_name == "HuruiRuntimeOpsSample.sort_copy" && mut.operator == :bang_method }
+    expect(installed.schemata?(bang_mut.id)).to be(true)
+    $__hurui_m = bang_mut.id
+    expect(HuruiRuntimeOpsSample.sort_copy([3, 1, 2])).to eq([3, 1, 2])
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiRuntimeOpsSample) if defined?(HuruiRuntimeOpsSample)
+  end
 end

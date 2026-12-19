@@ -18,10 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        ruby: ["3.3", "3.4"]
-        exclude:
-          - os: macos-latest
-            ruby: "3.3"
+        ruby: ["3.3", "3.4", "4.0"]
 
     steps:
       - name: Checkout repository
@@ -42,5 +39,17 @@ jobs:
       - name: Validate RBS signatures and runtime conformance
         run: bundle exec rake rbs rbs:test
 
-      - name: Verify gem build
-        run: gem build hurui.gemspec
+      - name: Verify gem build and installed smoke test
+        run: |
+          TMP_GEM_HOME=$(mktemp -d)
+          trap 'rm -rf "$TMP_GEM_HOME"' EXIT
+          gem build hurui.gemspec -o "$TMP_GEM_HOME/hurui.gem"
+          gem install --local --no-document --ignore-dependencies --install-dir "$TMP_GEM_HOME" "$TMP_GEM_HOME/hurui.gem"
+          BASE_GEM_PATH=$(bundle exec ruby -e 'print Gem.path.join(File::PATH_SEPARATOR)')
+          mkdir -p "$TMP_GEM_HOME/workdir"
+          (
+            cd "$TMP_GEM_HOME/workdir"
+            GEM_HOME="$TMP_GEM_HOME" GEM_PATH="$TMP_GEM_HOME:$BASE_GEM_PATH" "$TMP_GEM_HOME/bin/hurui" --version
+            OPS_JSON=$(GEM_HOME="$TMP_GEM_HOME" GEM_PATH="$TMP_GEM_HOME:$BASE_GEM_PATH" "$TMP_GEM_HOME/bin/hurui" operators --format json)
+            ruby -rjson -e 'parsed = JSON.parse(ARGV[0]); abort("expected non-empty JSON array") unless parsed.is_a?(Array) && !parsed.empty?' "$OPS_JSON"
+          )
