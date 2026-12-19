@@ -573,5 +573,35 @@ RSpec.describe Hurui::Worker::DbIsolation do
         end
       end
     end
+
+    it "resolves relative SQLite paths in TEST_ENV_NUMBER database.yml relative to config.root via prepare_workers" do
+      Dir.mktmpdir do |outer|
+        engine_root = File.join(outer, "engines", "billing")
+        FileUtils.mkdir_p(File.join(engine_root, "config"))
+        File.write(File.join(engine_root, "config", "database.yml"), <<~YAML)
+          test:
+            adapter: sqlite3
+            database: db/test<%= ENV['TEST_ENV_NUMBER'] %>.sqlite3
+        YAML
+
+        fake_db_cfg = Struct.new(:configuration_hash).new({ adapter: "sqlite3", database: "db/test.sqlite3" })
+        fake_handler = Object.new
+        fake_base = Module.new
+        fake_base.define_singleton_method(:connection_handler) { fake_handler }
+        fake_base.define_singleton_method(:connection_db_config) { fake_db_cfg }
+        fake_ar = Module.new
+        fake_ar.const_set(:Base, fake_base)
+        stub_const("ActiveRecord", fake_ar)
+
+        Dir.chdir(outer) do
+          cfg = Hurui::Config.new(root: engine_root)
+          plan = described_class.prepare_workers(worker_count: 2, config: cfg)
+          expect(plan).not_to be_nil
+          expect(plan.uses_test_env_number).to be(true)
+          expect(plan.slot_configs[0][:database]).to eq(File.expand_path(File.join(engine_root, "db", "test.sqlite3")))
+          expect(plan.slot_configs[1][:database]).to eq(File.expand_path(File.join(engine_root, "db", "test2.sqlite3")))
+        end
+      end
+    end
   end
 end

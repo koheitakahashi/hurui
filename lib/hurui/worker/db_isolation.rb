@@ -220,12 +220,24 @@ module Hurui
           return fallback_cfg unless env_cfg.is_a?(Hash)
 
           target = env_cfg.key?("adapter") ? env_cfg : env_cfg.values.find { |val| val.is_a?(Hash) && val.key?("adapter") }
-          target ? target.transform_keys(&:to_sym) : fallback_cfg
+          return fallback_cfg unless target
+
+          resolved = target.transform_keys(&:to_sym)
+          resolve_sqlite_test_env_path(resolved, root: root)
         ensure
           prev.nil? ? ENV.delete("TEST_ENV_NUMBER") : ENV["TEST_ENV_NUMBER"] = prev
         end
       rescue StandardError
         fallback_cfg
+      end
+
+      def resolve_sqlite_test_env_path(db_cfg, root: nil)
+        return db_cfg unless root && !root.to_s.empty? && classify_adapter(db_cfg[:adapter]) == :sqlite
+
+        db_path = db_cfg[:database].to_s
+        return db_cfg if db_path.empty? || db_path == ":memory:" || File.absolute_path?(db_path)
+
+        db_cfg.merge(database: File.expand_path(Support::PathUtils.resolve_in_root(db_path, root: root)))
       end
 
       def run_with_pool_parallelism(items, max_threads: 4, &block)

@@ -125,8 +125,8 @@ module Hurui
     #
     # Note: In-process execution mutates process-global Ruby/RSpec state (`RSpec.world`,
     # `Coverage`, `$__hurui_m`, `$VERBOSE`, and `ENV["TEST_ENV_NUMBER"]`) and is not
-    # thread-safe. While `RSpec.configuration.reporter` and added `$LOAD_PATH` entries are
-    # restored on completion, prefer subprocess execution (CLI or {Hurui::RakeTask} with
+    # thread-safe. While added `$LOAD_PATH` entries, `Coverage` suspension, and context hooks
+    # are cleaned up on completion, prefer subprocess execution (CLI or {Hurui::RakeTask} with
     # `in_process = false`) when invoking Hurui from an existing test or application process.
     #
     # @api public

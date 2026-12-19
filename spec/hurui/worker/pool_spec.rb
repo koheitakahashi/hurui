@@ -225,6 +225,29 @@ RSpec.describe Hurui::Worker::Pool do
     expect(results.length).to eq(2)
   end
 
+  it "still kills the worker process group in close_and_kill_worker when pipe close raises IOError" do
+    pool = described_class.new(
+      config: Hurui::Config.new(jobs: 1),
+      integration: Hurui::Integration::Base.new,
+      installation: Hurui::Schemata::Installation.new(installed_ids: {}, fallbacks: {}),
+      mutations_by_id: {},
+      spec_files_by_source: {},
+      timeout_sec: 1.0,
+      isolation: noop_isolation
+    )
+
+    broken_io = Object.new
+    broken_io.define_singleton_method(:closed?) { false }
+    broken_io.define_singleton_method(:close) { raise IOError, "closed stream" }
+    worker = described_class::WorkerSlot.new(slot: 0, pid: 99_999, to_worker: broken_io, from_worker: broken_io, busy: true)
+
+    killed_pids = []
+    allow(pool).to receive(:kill_process_group) { |pid| killed_pids << pid }
+
+    pool.send(:close_and_kill_worker, worker)
+    expect(killed_pids).to eq([99_999])
+  end
+
   describe Hurui::Support::Platform do
     it "raises UnsupportedPlatformError when Process.fork is unavailable" do
       allow(Process).to receive(:respond_to?).with(:fork).and_return(false)

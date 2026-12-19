@@ -69,11 +69,22 @@ module Hurui
       end
 
       def close_and_kill_worker(worker)
-        worker.to_worker.close unless worker.to_worker.closed?
-        worker.from_worker.close unless worker.from_worker.closed?
-        kill_process_group(worker.pid)
-      rescue StandardError
-        nil
+        begin
+          worker.to_worker.close unless worker.to_worker.closed?
+        rescue StandardError
+          nil
+        end
+        begin
+          worker.from_worker.close unless worker.from_worker.closed?
+        rescue StandardError
+          nil
+        end
+      ensure
+        begin
+          kill_process_group(worker.pid)
+        rescue StandardError
+          nil
+        end
       end
 
       def kill_process_group(pid)

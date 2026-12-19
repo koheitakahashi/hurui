@@ -95,7 +95,7 @@ RSpec.describe Hurui::Integration::Rspec do
       expect(slow_runner.baseline_failures.first[:error]).to include("Baseline timed out")
     end
 
-    it "derives baseline_timeout_sec from config.effective_baseline_timeout and restores reporter and $LOAD_PATH on #cleanup!" do
+    it "derives baseline_timeout_sec from config.effective_baseline_timeout, cleans up $LOAD_PATH safely, and preserves custom logger across #prepare" do
       cfg_default = Hurui::Config.new
       expect(described_class.new(cfg_default).send(:baseline_timeout_sec)).to eq(300.0)
 
@@ -105,24 +105,35 @@ RSpec.describe Hurui::Integration::Rspec do
       cfg_scaled = Hurui::Config.new(timeout: { seconds: 60.0 })
       expect(described_class.new(cfg_scaled).send(:baseline_timeout_sec)).to eq(600.0)
 
+      custom_logger = Hurui::Support::Logger.new(io: StringIO.new, debug: true)
+      with_logger = described_class.new(cfg_default, logger: custom_logger)
+      with_logger.prepare(config: cfg_custom)
+      expect(with_logger.instance_variable_get(:@logger)).to equal(custom_logger)
+
+      bare_runner = described_class.new
+      expect(bare_runner.instance_variable_get(:@logger)).to be_nil
+      bare_runner.prepare(config: cfg_default)
+      expect(bare_runner.instance_variable_get(:@logger)).to be_a(Hurui::Support::Logger)
+
+      history = described_class::KillerHistory.new
+      expect(history.order([0, 1], "Demo#calc", 10, [0.2, 0.1])).to eq([1, 0])
+      expect(history.instance_variable_get(:@line_history)).to be_empty
+      expect(history.instance_variable_get(:@subject_history)).to be_empty
+      history.record("Demo#calc", 10, 0)
+      expect(history.order([0, 1], "Demo#calc", 10, [0.2, 0.1])).to eq([0, 1])
+      history.clear
+      expect(history.order([0, 1], "Demo#calc", 10, [0.2, 0.1])).to eq([1, 0])
+
       Dir.mktmpdir do |dir|
         lib_dir = File.join(dir, "lib")
         FileUtils.mkdir_p(lib_dir)
         abs_lib = File.expand_path(lib_dir)
 
-        original_reporter = Object.new
-        fake_rspec_config = Struct.new(:reporter).new(original_reporter)
-
         runner = described_class.new(Hurui::Config.new(root: dir, baseline: false))
-        allow(runner).to receive(:rspec_configuration).and_return(fake_rspec_config)
         $LOAD_PATH.unshift(abs_lib)
         runner.instance_variable_get(:@added_load_paths) << abs_lib
-        runner.instance_variable_set(:@previous_reporter, original_reporter)
-        runner.instance_variable_set(:@reporter_replaced, true)
-        fake_rspec_config.reporter = runner.instance_variable_get(:@executor).null_reporter
 
-        runner.cleanup!
-        expect(fake_rspec_config.reporter).to equal(original_reporter)
+        expect { runner.cleanup! }.not_to raise_error
         expect($LOAD_PATH).not_to include(abs_lib)
       end
     end

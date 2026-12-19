@@ -9,10 +9,16 @@ module Hurui
       # @api private
       class KillerHistory
         MAX_ENTRIES = 5
+        EMPTY_LIST = [].freeze
 
         def initialize
           @subject_history = Hash.new { |hash, key| hash[key] = [] }
           @line_history = Hash.new { |hash, key| hash[key] = [] }
+        end
+
+        def clear
+          @subject_history.clear
+          @line_history.clear
         end
 
         def record(subject_name, line, example_idx)
@@ -23,8 +29,8 @@ module Hurui
         def order(indices, subject_name, line, durations)
           return indices if indices.length <= 1
 
-          line_killers = @line_history[[subject_name, line]]
-          subj_killers = @subject_history[subject_name]
+          line_killers = @line_history.fetch([subject_name, line], EMPTY_LIST)
+          subj_killers = @subject_history.fetch(subject_name, EMPTY_LIST)
           return indices.sort_by { |idx| durations[idx] || 0.0 } if line_killers.empty? && subj_killers.empty?
 
           killer_rank = build_rank(line_killers, subj_killers)

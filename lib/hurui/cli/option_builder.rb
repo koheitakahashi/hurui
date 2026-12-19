@@ -86,7 +86,7 @@ module Hurui
         opts.on("-j", "--jobs N", Integer, "Parallel Zygote workers (default: auto up to #{Support::Platform::DEFAULT_MAX_AUTO_JOBS})") { |val| hash[:jobs] = val }
         opts.on("-t", "--timeout SEC", Float, "Per-mutation fixed timeout in seconds") { |val| @state.timeout[:seconds] = val }
         opts.on("--timeout-factor K", Float, "Adaptive timeout multiplier (default: 10)") { |val| @state.timeout[:factor] = val }
-        opts.on("--baseline-timeout SEC", Float, "Baseline suite timeout in seconds (default: 300)") { |val| @state.timeout[:baseline_seconds] = val }
+        opts.on("--baseline-timeout SEC", Float, "Baseline suite timeout in seconds (default: 300 or 10x --timeout)") { |val| @state.timeout[:baseline_seconds] = val }
         opts.on("--preload FILE", "Preload helper before forking (auto-detects rails_helper/spec_helper)") { |val| @state.specs[:preload] = val }
         opts.on("--no-preload", "Disable preload") { @state.specs[:preload] = false }
         opts.on("--[no-]baseline", "Run baseline check, coverage collection, and timing before mutating (default: on)") { |val| hash[:baseline] = val }

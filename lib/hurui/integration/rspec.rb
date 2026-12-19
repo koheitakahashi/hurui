@@ -27,7 +27,7 @@ module Hurui
         super()
         @config = config
         @isolation = isolation || Worker::DbIsolation
-        @logger = logger || (config ? Support::Logger.new(debug: config.debug?, quiet: config.quiet?) : Support::Logger.new)
+        @logger = logger || (config ? Support::Logger.new(debug: config.debug?, quiet: config.quiet?) : nil)
         @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
         @executor = ExampleExecutor.new(logger: @logger)
         @entries = []
@@ -40,14 +40,12 @@ module Hurui
         @killer_history = KillerHistory.new
         @spec_indices_cache = {}
         @added_load_paths = []
-        @previous_reporter = nil
-        @reporter_replaced = false
       end
 
       def prepare(config:, subject_line_ranges: {}, isolation: nil, logger: nil)
         @config = config
         @isolation = isolation || @isolation || Worker::DbIsolation
-        @logger = logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
+        @logger = logger || @logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
         @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
         @executor = ExampleExecutor.new(logger: @logger)
         @spec_indices_cache.clear
@@ -82,12 +80,6 @@ module Hurui
         load_preload!
 
         RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
-        rspec_cfg = rspec_configuration
-        if rspec_cfg.respond_to?(:reporter=)
-          @previous_reporter = rspec_cfg.reporter unless @reporter_replaced
-          @reporter_replaced = true
-          rspec_cfg.reporter = @executor.null_reporter
-        end
 
         unique_files = Array(spec_files).map { |file| @coverage.canonical_path(resolve_path(file)) }.uniq.select { |file| File.exist?(file) }
         unique_files.each { |file| load(file) }
@@ -183,12 +175,6 @@ module Hurui
       def cleanup!
         @coverage.suspend!
         @executor.teardown_context_hooks!
-        rspec_cfg = rspec_configuration
-        if @reporter_replaced && rspec_cfg.respond_to?(:reporter=)
-          rspec_cfg.reporter = @previous_reporter
-          @previous_reporter = nil
-          @reporter_replaced = false
-        end
         @added_load_paths.each { |path| $LOAD_PATH.delete(path) }
         @added_load_paths.clear
         nil
@@ -350,6 +336,7 @@ module Hurui
         @entries_by_spec.clear
         @entries_by_id.clear
         @spec_indices_cache.clear
+        @killer_history.clear
 
         idx = 0
         walk_groups = lambda do |group|
@@ -411,10 +398,6 @@ module Hurui
       end
 
       def resolve_path(path) = @config.resolve_in_root(path)
-
-      def rspec_configuration
-        defined?(::RSpec) ? RSpec.configuration : nil
-      end
     end
   end
 end
