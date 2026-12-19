@@ -5,12 +5,12 @@
 [![Ruby](https://img.shields.io/badge/ruby-%3E%3D%203.3-ruby.svg)](https://www.ruby-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
 
-Fast, pure-Ruby mutation testing for Ruby & Rails (RSpec), powered by **Prism** and **Mutant Schemata**.
+Fast mutation testing for Ruby & Rails (RSpec), powered by **Prism** and **Mutant Schemata**.
 
-- **Pure Ruby, zero native extensions** — Only runtime dependency is `prism` (Ruby `>= 3.3`, tested on 3.3, 3.4, and 4.0).
-- **3.4×–29× faster throughput** — Statement-level Mutant Schemata + persistent Copy-on-Write Zygote workers instead of forking per mutation.
-- **Same detection power, ~40% less noise** — 36 curated high-signal operators (`31` in `--light`) matching `mutant` and `evilution` on fault detection.
-- **Rails & Sorbet ready** — Built-in per-worker DB isolation (SQLite, PostgreSQL, MySQL) and first-class `sorbet-runtime` support.
+- **3.4×–29× faster** — Compiles mutations into Mutant Schemata and runs them in a persistent Copy-on-Write worker pool via RSpec's `Example#run`, instead of forking per mutation.
+- **Same detection power, ~40% less noise** — 36 curated high-signal operators match `mutant` and `evilution` on fault detection while generating ~2.4× fewer mutations.
+- **Built-in Rails parallel DB isolation** — Automatically clones per-worker test databases for SQLite, PostgreSQL, and MySQL (`mysql2` / `trilogy`) with automatic cleanup.
+- **Sorbet-ready & MIT licensed** — First-class `sorbet-runtime` support (`sig`, `final!`, `T.*`), PR diff mode (`--since`), incremental caching, and no commercial license restrictions.
 
 ## Quick Start
 
