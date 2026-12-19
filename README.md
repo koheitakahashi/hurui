@@ -10,7 +10,6 @@ Fast mutation testing for Ruby & Rails (RSpec), powered by **Prism** and **Mutan
 - **3.4×–29× faster** — Compiles mutations into Mutant Schemata and runs them in a persistent Copy-on-Write worker pool via RSpec's `Example#run`, instead of forking per mutation.
 - **Same detection power, ~40% less noise** — 36 curated high-signal operators match `mutant` and `evilution` on fault detection while generating ~2.4× fewer mutations.
 - **Built-in Rails parallel DB isolation** — Automatically clones per-worker test databases for SQLite, PostgreSQL, and MySQL (`mysql2` / `trilogy`) with automatic cleanup.
-- **Sorbet-ready & MIT licensed** — First-class `sorbet-runtime` support (`sig`, `final!`, `T.*`), PR diff mode (`--since`), incremental caching, and no commercial license restrictions.
 
 ## Quick Start
 
