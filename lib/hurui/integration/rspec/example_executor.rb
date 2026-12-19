@@ -127,10 +127,6 @@ module Hurui
           passed = ex.run(instance, @null_reporter)
           exc = ex.exception
           [passed && exc.nil?, exc]
-        rescue SignalException, NoMemoryError
-          raise
-        rescue Exception => error # rubocop:disable Lint/RescueException
-          [false, error]
         end
 
         def ensure_ancestors_initialized!(group)
@@ -145,7 +141,8 @@ module Hurui
             @initialized_ancestors[ancestor] = true
             ancestor.new if ancestor.is_a?(Class) && ancestor.method(:new).owner != Class
           end
-        rescue StandardError
+        rescue StandardError => error
+          @logger&.debug("Ancestor group initialization skipped: #{error.class}: #{error.message}")
           nil
         end
 

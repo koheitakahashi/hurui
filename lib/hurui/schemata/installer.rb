@@ -156,7 +156,7 @@ module Hurui
           Sorbet.redefine_method(target_mod, method_name, visibility, singleton, logger: logger) do
             if lexical_nesting && !lexical_nesting.empty?
               eval_with_lexical_nesting(
-                target_mod, lexical_nesting, singleton,
+                target_mod, lexical_nesting,
                 def_self ? def_source : stripped_code, stripped_code,
                 file_path, start_line,
                 use_singleton_class: singleton && !def_self
@@ -170,7 +170,7 @@ module Hurui
         end
       end
 
-      def eval_with_lexical_nesting(target_mod, lexical_nesting, _singleton, code, fallback_code, file_path, start_line, use_singleton_class: false)
+      def eval_with_lexical_nesting(target_mod, lexical_nesting, code, fallback_code, file_path, start_line, use_singleton_class: false)
         openers = lexical_nesting.each_with_index.map do |(kind, name), idx|
           scoped = idx.zero? && !name.start_with?("::") ? "::#{name}" : name
           "#{kind} #{scoped}"

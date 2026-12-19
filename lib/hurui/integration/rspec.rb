@@ -288,11 +288,17 @@ module Hurui
         end
       end
 
-      def reap_baseline_status(pid)
+      def reap_baseline_status(pid, timeout: 0.3)
         return nil unless pid
 
-        _, status = Process.waitpid2(pid)
-        status
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        loop do
+          waited_pid, status = Process.waitpid2(pid, Process::WNOHANG)
+          return status if waited_pid
+          return nil if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          sleep(0.01)
+        end
       rescue Errno::ECHILD
         nil
       end
@@ -386,10 +392,6 @@ module Hurui
         end
 
         RSpec.world.example_groups.each { |group| walk_groups.call(group) }
-      end
-
-      def probe_clean?(entry)
-        probe_clean_result(entry).first
       end
 
       def probe_clean_result(entry)
