@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "runner/planner"
+
 module Hurui
   # Orchestrates planning, baseline/coverage collection, Mutant Schemata installation,
   # incremental caching, probe-first short-circuiting, and multi-core Zygote execution.
@@ -9,11 +11,11 @@ module Hurui
     def initialize(config:, stderr: $stderr, integration: nil, listener: nil, on_progress: nil, isolation: nil)
       @config = config
       @stderr = stderr
-      @logger = Logger.new(io: stderr, debug: config.debug?, quiet: config.quiet?)
+      @logger = Support::Logger.new(io: stderr, debug: config.debug?, quiet: config.quiet?)
       @integration = integration
       @listener = listener
       @on_progress = on_progress
-      @isolation = isolation || DbIsolation
+      @isolation = isolation || Worker::DbIsolation
       PluginLoader.load!(config.require, root: config.root) unless config.require.empty?
       @planner = Planner.new(config: config, logger: @logger)
     end
@@ -99,7 +101,7 @@ module Hurui
     def prepare_custom_integration(instance, subject_line_ranges)
       return unless instance.respond_to?(:prepare)
 
-      if instance.is_a?(RspecRunner)
+      if instance.is_a?(Integration::Rspec)
         instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, isolation: @isolation, logger: @logger)
       else
         instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, logger: @logger)
@@ -163,7 +165,7 @@ module Hurui
         worker_count = [@config.effective_jobs, runnable_mutations.length].min
         timeout_sec = @config.effective_timeout(runner.baseline_duration, worker_count: worker_count)
 
-        pool = WorkerPool.new(
+        pool = Worker::Pool.new(
           config: @config,
           integration: runner,
           installation: installation,

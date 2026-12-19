@@ -3,15 +3,15 @@
 require "prism"
 require_relative "mutator/context"
 require_relative "mutator/operators"
+require_relative "mutator/suggestion"
 require_relative "mutator/visitor"
 
 module Hurui
   # Single-pass Prism AST mutator supporting `default` (thorough) and `light` profiles,
   # per-operator enable/disable filtering, custom operators, `--skip-sites` noise filtering,
-  # `--skip-heredoc-literals`, `--probe-first`, fast `Prism.parse_success?` validation,
-  # and zero-full-file-copy deduplication.
+  # `--probe-first`, fast `Prism.parse_success?` validation, and zero-full-file-copy deduplication.
   #
-  # @api private
+  # @api public
   class Mutator
     def self.operator_names
       Operators.names
@@ -176,7 +176,7 @@ module Hurui
       return true if !@may_contain_heredoc && Operators::SAFE_SYNTAX.key?(operator)
 
       @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
-      mut_def = SourceSplice.apply(@def_slice, offset - @def_start, length, replacement)
+      mut_def = Source::Splice.apply(@def_slice, offset - @def_start, length, replacement)
 
       body_hash = mut_def.hash
       return false if @seen_bodies[body_hash] == mut_def

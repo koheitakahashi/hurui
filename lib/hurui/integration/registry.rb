@@ -72,7 +72,7 @@ module Hurui
         end
 
         def build_instance(klass, config:, subject_line_ranges:, isolation:, logger:)
-          if klass <= Hurui::RspecRunner
+          if klass <= Hurui::Integration::Rspec
             klass.new(config, subject_line_ranges: subject_line_ranges, isolation: isolation, logger: logger)
           else
             instance = klass.new

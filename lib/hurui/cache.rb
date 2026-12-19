@@ -17,7 +17,7 @@ module Hurui
     def initialize(dir:, config:, logger: nil, max_entries: DEFAULT_MAX_ENTRIES)
       @dir = config.resolve_in_root(dir)
       @root = config.root
-      @logger = logger || Logger.new(debug: config.debug?, quiet: config.quiet?)
+      @logger = logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
       @max_entries = max_entries
       @config_fingerprint = build_config_fingerprint(config)
     end
@@ -183,7 +183,7 @@ module Hurui
     end
 
     def resolve_in_root(path)
-      PathUtils.resolve_in_root(path, root: @root)
+      Support::PathUtils.resolve_in_root(path, root: @root)
     end
 
     def cache_path(key)

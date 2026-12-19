@@ -29,7 +29,7 @@ module Hurui
 
       if since
         only = files.empty? ? nil : files
-        diff = GitDiff.changed_lines(since, only_files: only, root: @root)
+        diff = Source::GitDiff.changed_lines(since, only_files: only, root: @root)
         files = diff.keys.sort
         merged_ranges = merge_line_ranges(merged_ranges, diff)
       end
@@ -95,8 +95,8 @@ module Hurui
       end
     end
 
-    def resolve_in_root(path) = PathUtils.resolve_in_root(path, root: @root)
-    def relative_to_root(path) = PathUtils.relative_to_root(path, root: @root)
+    def resolve_in_root(path) = Support::PathUtils.resolve_in_root(path, root: @root)
+    def relative_to_root(path) = Support::PathUtils.relative_to_root(path, root: @root)
 
     def merge_line_ranges(base, extra)
       merged = base.transform_keys { |key| normalize_path(key) }
@@ -106,6 +106,6 @@ module Hurui
       merged
     end
 
-    def normalize_path(path) = PathUtils.normalize(path)
+    def normalize_path(path) = Support::PathUtils.normalize(path)
   end
 end

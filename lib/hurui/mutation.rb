@@ -3,6 +3,8 @@
 module Hurui
   # Lightweight, Marshal-friendly mutation descriptor.
   # Never materializes mutated_source unless explicitly requested.
+  #
+  # @api public
   Mutation = Data.define(
     :id,
     :file_path,
@@ -16,7 +18,7 @@ module Hurui
     :whole_body
   ) do
     def apply_to(source)
-      SourceSplice.apply(source, offset, length, replacement)
+      Source::Splice.apply(source, offset, length, replacement)
     end
 
     def diff(source_index)

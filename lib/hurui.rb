@@ -30,43 +30,27 @@ module Hurui
   # @api public
   class GitError < Error; end
 
-  autoload :Config,           File.expand_path("hurui/config", __dir__)
-  autoload :ConfigLoader,     File.expand_path("hurui/config_loader", __dir__)
-  autoload :PluginLoader,     File.expand_path("hurui/plugin_loader", __dir__)
-  autoload :TargetResolver,   File.expand_path("hurui/target_resolver", __dir__)
-  autoload :Mutation,         File.expand_path("hurui/mutation", __dir__)
-  autoload :MutationResult,   File.expand_path("hurui/mutation_result", __dir__)
-  autoload :RunReport,        File.expand_path("hurui/run_report", __dir__)
-  autoload :Subject,          File.expand_path("hurui/subject", __dir__)
-  autoload :ExtractedSubject, File.expand_path("hurui/extracted_subject", __dir__)
-  autoload :Runner,           File.expand_path("hurui/runner", __dir__)
-  autoload :CLI,              File.expand_path("hurui/cli", __dir__)
-  autoload :Cache,            File.expand_path("hurui/cache", __dir__)
+  autoload :Config,         File.expand_path("hurui/config", __dir__)
+  autoload :ConfigLoader,   File.expand_path("hurui/config_loader", __dir__)
+  autoload :PluginLoader,   File.expand_path("hurui/plugin_loader", __dir__)
+  autoload :TargetResolver, File.expand_path("hurui/target_resolver", __dir__)
+  autoload :Mutation,       File.expand_path("hurui/mutation", __dir__)
+  autoload :MutationResult, File.expand_path("hurui/mutation_result", __dir__)
+  autoload :RunReport,      File.expand_path("hurui/run_report", __dir__)
+  autoload :Subject,        File.expand_path("hurui/subject", __dir__)
+  autoload :Runner,         File.expand_path("hurui/runner", __dir__)
+  autoload :CLI,            File.expand_path("hurui/cli", __dir__)
+  autoload :Cache,          File.expand_path("hurui/cache", __dir__)
+  autoload :Mutator,        File.expand_path("hurui/mutator", __dir__)
+  autoload :Schemata,       File.expand_path("hurui/schemata", __dir__)
 
-  autoload :IPC,              File.expand_path("hurui/ipc", __dir__)
-  autoload :Logger,           File.expand_path("hurui/logger", __dir__)
-  autoload :PathUtils,        File.expand_path("hurui/path_utils", __dir__)
-  autoload :Platform,         File.expand_path("hurui/platform", __dir__)
-  autoload :Planner,          File.expand_path("hurui/planner", __dir__)
-  autoload :SourceSplice,     File.expand_path("hurui/source_splice", __dir__)
-  autoload :GitDiff,          File.expand_path("hurui/git_diff", __dir__)
-  autoload :SourceIndex,      File.expand_path("hurui/source_index", __dir__)
-  autoload :SubjectExtractor, File.expand_path("hurui/subject_extractor", __dir__)
-  autoload :Mutator,          File.expand_path("hurui/mutator", __dir__)
-  autoload :Schemata,         File.expand_path("hurui/schemata", __dir__)
-  autoload :Sorbet,           File.expand_path("hurui/sorbet", __dir__)
-  autoload :SpecResolver,     File.expand_path("hurui/spec_resolver", __dir__)
-  autoload :CoverageTracker,  File.expand_path("hurui/coverage_tracker", __dir__)
-  autoload :RspecRunner,      File.expand_path("hurui/rspec_runner", __dir__)
-  autoload :DbIsolation,      File.expand_path("hurui/db_isolation", __dir__)
-  autoload :WorkerPool,       File.expand_path("hurui/worker_pool", __dir__)
-  autoload :Suggestion,       File.expand_path("hurui/suggestion", __dir__)
-
+  # Built-in and custom test-framework integrations.
+  # @api public
   module Integration
     autoload :Base,            File.expand_path("hurui/integration/base", __dir__)
     autoload :Registry,        File.expand_path("hurui/integration/registry", __dir__)
     autoload :MutationOutcome, File.expand_path("hurui/integration/base", __dir__)
-    autoload :Rspec,           File.expand_path("hurui/rspec_runner", __dir__)
+    autoload :Rspec,           File.expand_path("hurui/integration/rspec", __dir__)
 
     def self.register(name, klass)
       Registry.register(name, klass)
@@ -79,10 +63,6 @@ module Hurui
     def self.names
       Registry.names
     end
-  end
-
-  module Rspec
-    autoload :ExampleExecutor, File.expand_path("hurui/rspec/example_executor", __dir__)
   end
 
   # Built-in and custom reporter registry.
@@ -112,13 +92,44 @@ module Hurui
     end
   end
 
+  # Source parsing, line indexing, diff extraction, and spec resolution.
+  # @api private
+  module Source
+    autoload :Index,            File.expand_path("hurui/source/index", __dir__)
+    autoload :Splice,           File.expand_path("hurui/source/splice", __dir__)
+    autoload :SubjectExtractor, File.expand_path("hurui/source/subject_extractor", __dir__)
+    autoload :ExtractedSubject, File.expand_path("hurui/source/extracted_subject", __dir__)
+    autoload :GitDiff,          File.expand_path("hurui/source/git_diff", __dir__)
+    autoload :SpecResolver,     File.expand_path("hurui/source/spec_resolver", __dir__)
+  end
+
+  # Persistent Zygote worker pool, IPC, and database isolation.
+  # @api private
+  module Worker
+    autoload :Pool,           File.expand_path("hurui/worker/pool", __dir__)
+    autoload :ProcessControl, File.expand_path("hurui/worker/process_control", __dir__)
+    autoload :IPC,            File.expand_path("hurui/worker/ipc", __dir__)
+    autoload :DbIsolation,    File.expand_path("hurui/worker/db_isolation", __dir__)
+  end
+
+  # Internal logging, path, and platform helpers.
+  # @api private
+  module Support
+    autoload :Logger,    File.expand_path("hurui/support/logger", __dir__)
+    autoload :PathUtils, File.expand_path("hurui/support/path_utils", __dir__)
+    autoload :Platform,  File.expand_path("hurui/support/platform", __dir__)
+  end
+
   class << self
     # Runs mutation testing programmatically and returns a {Hurui::RunReport}.
     #
     # @api public
     # @param config [Hurui::Config, String, Array<String>, nil] Config object, target path(s), or nil
     # @param stderr [IO] diagnostic output stream
-    # @param integration [Hurui::Integration::Base, nil] optional custom test-framework integration
+    # @param integration [Hurui::Integration::Base, Symbol, String, nil] optional custom test-framework integration
+    # @param listener [Object, nil] optional progress listener
+    # @param on_progress [Proc, nil] optional progress callback
+    # @param isolation [Object, nil] optional database isolation strategy
     # @param options [Hash] Config options (merged via {Config#with} when `config` is a {Config})
     # @return [Hurui::RunReport]
     def run(config = nil, stderr: $stderr, integration: nil, listener: nil, on_progress: nil, isolation: nil, **options)
@@ -142,14 +153,14 @@ module Hurui
     # @api public
     # @param config [Hurui::Config, String, Array<String>, nil] Config object, target path(s), or nil
     # @param stderr [IO] diagnostic output stream
-    # @param options [Hash] Config options (merged via {Config#with} when `config` is a {Config})
+    # @param options [Hash] Config options
     # @return [Array<Hurui::Subject>]
     def subjects(config = nil, stderr: $stderr, **)
       cfg = coerce_config(config, **)
       Runner.new(config: cfg, stderr: stderr).extract_subjects
     end
 
-    # Registers a custom reporter class for use with `--format NAME` or `format: :name`.
+    # Registers a custom reporter class for use with `--format NAME` or `reporting: { format: :name }`.
     #
     # @api public
     def register_reporter(name, klass)

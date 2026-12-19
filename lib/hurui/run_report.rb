@@ -155,7 +155,7 @@ module Hurui
         item[:status] = item[:status].to_s
         item[:duration] = res.duration.round(4)
         item[:diff] = diff_for(res.mutation) if include_diff
-        item[:suggestion] = Suggestion.for(res.mutation) if include_suggestion && (res.survived? || res.uncovered?)
+        item[:suggestion] = Mutator::Suggestion.for(res.mutation) if include_suggestion && (res.survived? || res.uncovered?)
         item.compact
       end
     end

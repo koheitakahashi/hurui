@@ -2,6 +2,7 @@
 
 require "prism"
 require_relative "schemata/installer"
+require_relative "schemata/sorbet"
 
 module Hurui
   # Statement-level Mutant Schemata compiler & installer.
@@ -265,7 +266,7 @@ module Hurui
       rel_off = mutation.offset - def_start
       return if rel_off.negative? || (rel_off + mutation.length) > orig_def.bytesize
 
-      mut_def = SourceSplice.apply(orig_def, rel_off, mutation.length, mutation.replacement)
+      mut_def = Source::Splice.apply(orig_def, rel_off, mutation.length, mutation.replacement)
       return unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
       fallbacks[mutation.id] = DefFallback.new(

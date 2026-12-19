@@ -11,7 +11,7 @@ module Hurui
       end
     end
 
-    # Abstract test-framework integration contract implemented by runners (e.g. {Hurui::RspecRunner}).
+    # Abstract test-framework integration contract implemented by runners (e.g. {Hurui::Integration::Rspec}).
     #
     # @api public
     class Base
