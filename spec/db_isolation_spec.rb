@@ -38,7 +38,7 @@ RSpec.describe Hurui::DbIsolation do
     expect(truncated.length).to eq(63)
     expect(truncated).to end_with("_h_abcd1234_w2")
 
-    clause = described_class.extract_mysql_charset_clause(
+    clause = Hurui::DbIsolation::Adapters::Mysql.extract_charset_clause(
       "CREATE DATABASE `app_test` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */"
     )
     expect(clause).to eq("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci")
@@ -65,10 +65,10 @@ RSpec.describe Hurui::DbIsolation do
         expect(described_class.database_yml_uses_test_env_number?).to be(true)
         expect(described_class.resolve_test_env_config(1, {})[:database]).to eq("db/engine_test2.sqlite3")
 
-        resolved = described_class.resolve_sqlite_path("db/engine_test.sqlite3")
+        resolved = Hurui::DbIsolation::Adapters::Sqlite.resolve_path("db/engine_test.sqlite3")
         expect(resolved).to eq(File.expand_path(sqlite_file))
 
-        plan = described_class.prepare_sqlite_clones({ adapter: "sqlite3", database: "db/engine_test.sqlite3" }, 3, "abcd")
+        plan = Hurui::DbIsolation::Adapters::Sqlite.prepare({ adapter: "sqlite3", database: "db/engine_test.sqlite3" }, 3, "abcd")
         expect(plan).not_to be_nil
         expect(plan.slot_configs[0][:database]).to start_with("/")
         expect(plan.slot_configs[0][:database]).not_to eq(File.expand_path(sqlite_file))
@@ -93,11 +93,11 @@ RSpec.describe Hurui::DbIsolation do
     fake_ar.const_set(:Base, fake_base)
     stub_const("ActiveRecord", fake_ar)
 
-    described_class.apply_sqlite_worker_pragmas(isolated_clone: false)
+    Hurui::DbIsolation::Adapters::Sqlite.apply_worker_pragmas(isolated_clone: false)
     expect(executed).to eq(["PRAGMA synchronous = OFF", "PRAGMA temp_store = MEMORY"])
 
     executed.clear
-    described_class.apply_sqlite_worker_pragmas(isolated_clone: true)
+    Hurui::DbIsolation::Adapters::Sqlite.apply_worker_pragmas(isolated_clone: true)
     expect(executed).to eq([
                              "PRAGMA synchronous = OFF",
                              "PRAGMA temp_store = MEMORY",

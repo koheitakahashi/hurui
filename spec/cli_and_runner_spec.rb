@@ -427,14 +427,14 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
     end
   end
 
-  it "reports killed mutations accurately when --no-stop-on-kill is passed and creates nested --output directories" do
+  it "creates nested --output directories cleanly" do
     Dir.mktmpdir do |dir|
       create_sample_project(dir)
 
       nested_out = File.join(dir, "tmp/nested/reports/out.json")
       _out, err, status = run_hurui(
         "run", "lib/pricing.rb",
-        "--no-stop-on-kill", "-j", "1", "--format", "json", "--output", nested_out, "--no-progress",
+        "-j", "1", "--format", "json", "--output", nested_out, "--no-progress",
         chdir: dir
       )
       expect(status.exitstatus).to eq(0), "stderr: #{err}"
@@ -496,8 +496,10 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       create_sample_project(dir)
       subjects = Hurui.subjects("lib/pricing.rb", root: dir)
       expect(subjects.map(&:name)).to eq(["Pricing#discount", "Pricing#untouched_method"])
+      expect(subjects.first).to be_a(Hurui::Subject)
+      expect(subjects.first).to be_frozen
 
-      base_cfg = Hurui::Config.new(root: dir, target_files: ["lib/pricing.rb"], spec_files: ["spec/pricing_spec.rb"], jobs: 1, progress: false)
+      base_cfg = Hurui::Config.new(root: dir, target_files: ["lib/pricing.rb"], spec_files: ["spec/pricing_spec.rb"], jobs: 1, reporting: { progress: false })
       fake_integration = Class.new(Hurui::Integration::Base) do
         def load_specs(_spec_files) = 0
         def run_baseline_isolated(target_files:) = !target_files.nil? # rubocop:disable Naming/PredicateMethod
@@ -545,8 +547,8 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
         class CustomSummaryReporter < Hurui::Reporter::Base
           def structured? = true
 
-          def render(report, io: nil)
-            _ = io
+          def render(report, color: false)
+            _ = color
             "CUSTOM_PLUGIN_REPORT total=\#{report.total} killed=\#{report.killed}\\n"
           end
         end
@@ -571,9 +573,11 @@ RSpec.describe "Hurui CLI & End-to-End Execution" do
       File.write(File.join(dir, ".hurui.yml"), <<~YAML)
         require:
           - hurui_plugin.rb
-        format: custom_plugin
-        enable_operators:
-          - plugin_const_zero
+        reporting:
+          format: custom_plugin
+        mutation:
+          enable_operators:
+            - plugin_const_zero
       YAML
       out_yml, err_yml, st_yml = run_hurui("run", "lib/pricing.rb", "--no-progress", chdir: dir)
       expect(st_yml.exitstatus).to eq(0), "stderr: #{err_yml}\nstdout: #{out_yml}"

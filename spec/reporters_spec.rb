@@ -39,8 +39,16 @@ RSpec.describe "Hurui Reporters" do
 
   describe Hurui::Reporter::Text do
     it "renders summary, findings, suggestions, and min_score failure message" do
-      cfg = Hurui::Config.new(skip_config_file: true, min_score: 0.8, suggest_tests: true)
-      out = described_class.new(config: cfg).render(report)
+      cfg = Hurui::Config.new(min_score: 0.8, reporting: { suggest_tests: true })
+      strict_report = Hurui::RunReport.new(
+        results: results,
+        duration: 0.25,
+        phases: { planning: 0.05, baseline: 0.05, execution: 0.15 },
+        source_indices: { "lib/tag_builder.rb" => index },
+        cached_count: 1,
+        min_score: 0.8
+      )
+      out = described_class.new(config: cfg).render(strict_report)
 
       expect(out).to include("Hurui v#{Hurui::VERSION} — FAIL (score: 33.33%)")
       expect(out).to include("Total: 3 | Killed: 1 | Survived: 1 | Uncovered: 1")
@@ -51,10 +59,13 @@ RSpec.describe "Hurui Reporters" do
       expect(out).to include("Minimum score 80.00% not met")
       expect(out).not_to include("Killed (1):")
 
-      verbose_cfg = Hurui::Config.new(verbose: true)
-      verbose_out = described_class.new(config: verbose_cfg).render(report)
-      expect(verbose_out).to include("Killed (1):")
-      expect(verbose_out).to include("spec/tag_spec.rb[1:1]")
+      colored = described_class.new(config: cfg).render(strict_report, color: true)
+      expect(colored).to include("\e[")
+
+      killed_cfg = Hurui::Config.new(reporting: { include_killed: true })
+      killed_out = described_class.new(config: killed_cfg).render(report)
+      expect(killed_out).to include("Killed (1):")
+      expect(killed_out).to include("spec/tag_spec.rb[1:1]")
 
       unresolved_res = Hurui::MutationResult.new(mutation: mutations[2], status: :unresolved, error_message: "No matching spec")
       unres_rep = Hurui::RunReport.new(results: [results[0], unresolved_res], duration: 0.1)
@@ -64,7 +75,7 @@ RSpec.describe "Hurui Reporters" do
     end
 
     it "renders a clear baseline failure report" do
-      cfg = Hurui::Config.new(skip_config_file: true)
+      cfg = Hurui::Config.new
       failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "spec failed")
       out = described_class.new(config: cfg).render(failed)
 
@@ -74,8 +85,8 @@ RSpec.describe "Hurui Reporters" do
   end
 
   describe Hurui::Reporter::Json do
-    it "renders valid JSON and includes killed mutations only in verbose mode" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :json, suggest_tests: true)
+    it "shares the canonical RunReport#to_h schema and includes killed mutations only when include_killed is true" do
+      cfg = Hurui::Config.new(reporting: { format: :json, suggest_tests: true })
       parsed = JSON.parse(described_class.new(config: cfg).render(report))
 
       expect(parsed["version"]).to eq(Hurui::VERSION)
@@ -83,19 +94,24 @@ RSpec.describe "Hurui Reporters" do
       expect(parsed.dig("summary", "killed")).to eq(1)
       expect(parsed.dig("summary", "survived")).to eq(1)
       expect(parsed.dig("summary", "uncovered")).to eq(1)
+      expect(parsed["phases"]).to include("planning", "baseline", "execution")
       expect(parsed["survived"].first["suggestion"]).not_to be_nil
+      expect(parsed["survived"].first["diff"]).to eq(report.diff_for(mutations[1]))
       expect(parsed).not_to have_key("killed")
 
-      verbose_cfg = Hurui::Config.new(skip_config_file: true, format: :json, verbose: true)
-      verbose_parsed = JSON.parse(described_class.new(config: verbose_cfg).render(report))
-      expect(verbose_parsed["killed"].length).to eq(1)
-      expect(verbose_parsed["killed"].first["killing_test"]).to eq("spec/tag_spec.rb[1:1]")
+      to_h = report.to_h(include_killed: false, include_diff: true, include_suggestion: true)
+      expect(parsed.keys).to eq(to_h.keys.map(&:to_s))
+
+      killed_cfg = Hurui::Config.new(reporting: { format: :json, include_killed: true })
+      killed_parsed = JSON.parse(described_class.new(config: killed_cfg).render(report))
+      expect(killed_parsed["killed"].length).to eq(1)
+      expect(killed_parsed["killed"].first["killing_test"]).to eq("spec/tag_spec.rb[1:1]")
     end
   end
 
   describe Hurui::Reporter::Html do
     it "renders a self-contained HTML report with properly escaped diff content" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :html, suggest_tests: true)
+      cfg = Hurui::Config.new(reporting: { format: :html, suggest_tests: true })
       html = described_class.new(config: cfg).render(report)
 
       expect(html).to include("<!DOCTYPE html>")
@@ -107,12 +123,12 @@ RSpec.describe "Hurui Reporters" do
       expect(html).to include("1 killed mutation(s) omitted")
       expect(html).not_to include("data-status=\"killed\"")
 
-      html_with_killed = described_class.new(config: Hurui::Config.new(format: :html, include_killed: true)).render(report)
+      html_with_killed = described_class.new(config: Hurui::Config.new(reporting: { format: :html, include_killed: true })).render(report)
       expect(html_with_killed).to include("data-status=\"killed\"")
     end
 
     it "renders a dedicated baseline failure banner and counts unresolved mutations in actionable total" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :html)
+      cfg = Hurui::Config.new(reporting: { format: :html })
       failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "boom <spec>")
       html_fail = described_class.new(config: cfg).render(failed)
       expect(html_fail).to include("BASELINE FAILED")
@@ -127,23 +143,36 @@ RSpec.describe "Hurui Reporters" do
   end
 
   describe "Hurui.register_reporter and RunReport pass/fail semantics" do
-    it "allows registering and fetching custom reporters" do
+    it "allows registering and fetching custom reporters, enforces validation, and protects builtins" do
       custom_klass = Class.new(Hurui::Reporter::Base) do
-        def render(rep)
+        def render(rep, color: false)
+          _ = color
           "custom:#{rep.killed}/#{rep.total}"
         end
       end
 
       Hurui.register_reporter(:custom_test_fmt, custom_klass)
       begin
-        cfg = Hurui::Config.new(format: :custom_test_fmt)
+        cfg = Hurui::Config.new(reporting: { format: :custom_test_fmt })
         expect(Hurui::Reporter.fetch(:custom_test_fmt, config: cfg).render(report)).to eq("custom:1/3")
       ensure
         Hurui.unregister_reporter(:custom_test_fmt)
       end
       expect(Hurui.reporters).not_to include(:custom_test_fmt)
 
-      min_rep = Hurui::RunReport.new(results: results, duration: 0.1, min_score: 0.8)
+      expect { Hurui.register_reporter(:json, custom_klass) }
+        .to raise_error(Hurui::ConfigurationError, /built-in reporter/)
+      expect { Hurui.register_reporter(:bad_rep, Object.new) }
+        .to raise_error(Hurui::ConfigurationError, /must be a Class implementing #render/)
+      expect { Hurui.register_reporter(:base_rep, Hurui::Reporter::Base) }
+        .to raise_error(Hurui::ConfigurationError, /must be a Class implementing #render/)
+      no_color_klass = Class.new { def render(_rep) = "" }
+      expect { Hurui.register_reporter(:no_color_rep, no_color_klass) }
+        .to raise_error(Hurui::ConfigurationError, /must be a Class implementing #render/)
+
+      min_rep = Hurui::RunReport.new(results: results, duration: 2, min_score: 0.8)
+      expect(min_rep).to be_frozen
+      expect(min_rep.mutations_per_second).to eq(1.5)
       expect(min_rep.passed?).to be(false)
       expect(min_rep.passed?(min_score: 0.3)).to be(true)
       expect(min_rep.to_h[:summary][:killed]).to eq(1)
@@ -175,19 +204,26 @@ RSpec.describe "Hurui Reporters" do
       expect(rep_mixed.denominator).to eq(2)
       expect(rep_mixed.score).to eq(0.5)
 
-      gh_out = Hurui::Reporter::Github.new(config: Hurui::Config.new(format: :github)).render(rep_all_to)
+      gh_out = Hurui::Reporter::Github.new(config: Hurui::Config.new(reporting: { format: :github })).render(rep_all_to)
       expect(gh_out).to include("::warning file=lib/tag_builder.rb")
       expect(gh_out).not_to include("::error file=lib/tag_builder.rb")
 
-      html_out = Hurui::Reporter::Html.new(config: Hurui::Config.new(format: :html)).render(rep_all_to)
+      html_out = Hurui::Reporter::Html.new(config: Hurui::Config.new(reporting: { format: :html })).render(rep_all_to)
       expect(html_out).to include("Actionable (0)")
     end
   end
 
   describe Hurui::Reporter::Github do
     it "renders GitHub Actions workflow annotations with escaped properties and summary" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :github, min_score: 0.8, suggest_tests: true)
-      out = described_class.new(config: cfg).render(report)
+      cfg = Hurui::Config.new(min_score: 0.8, reporting: { format: :github, suggest_tests: true })
+      strict_report = Hurui::RunReport.new(
+        results: results,
+        duration: 0.25,
+        phases: { planning: 0.05, baseline: 0.05, execution: 0.15 },
+        source_indices: { "lib/tag_builder.rb" => index },
+        min_score: 0.8
+      )
+      out = described_class.new(config: cfg).render(strict_report)
 
       expect(out).to include("::warning file=lib/tag_builder.rb,line=")
       expect(out).to include("title=[SURVIVED]")
@@ -197,7 +233,7 @@ RSpec.describe "Hurui Reporters" do
     end
 
     it "renders an error annotation when baseline fails" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :github)
+      cfg = Hurui::Config.new(reporting: { format: :github })
       failed = Hurui::RunReport.new(results: [], duration: 0.1, baseline_failed: true, baseline_error: "line1\nline2")
       out = described_class.new(config: cfg).render(failed)
 
@@ -205,7 +241,7 @@ RSpec.describe "Hurui Reporters" do
     end
 
     it "reports execution errors and unresolved specs with distinct titles rather than Minimum Score Not Met" do
-      cfg = Hurui::Config.new(skip_config_file: true, format: :github, min_score: 0.0)
+      cfg = Hurui::Config.new(min_score: 0.0, reporting: { format: :github })
       err_res = Hurui::MutationResult.new(mutation: mutations[0], status: :error, error_message: "crash")
       rep_err = Hurui::RunReport.new(results: [results[0], err_res], duration: 0.1)
       out_err = described_class.new(config: cfg).render(rep_err)

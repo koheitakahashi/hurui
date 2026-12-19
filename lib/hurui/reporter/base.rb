@@ -23,7 +23,10 @@ module Hurui
         @config = config
       end
 
-      def render(_report, io: nil)
+      # Renders `report` into a String. Pass `color: true` to enable ANSI coloring where supported.
+      #
+      # @api public
+      def render(_report, color: false)
         raise NotImplementedError, "#{self.class}#render must be implemented"
       end
 
@@ -33,7 +36,7 @@ module Hurui
         false
       end
 
-      # Returns true if `--quiet` should suppress stdout output when no `--output` file is set.
+      # Returns true if `--quiet` should suppress stdout output when no output file is set.
       def quiet_suppressible?
         !structured?
       end
@@ -49,12 +52,11 @@ module Hurui
       end
 
       def diff_for(mutation, report)
-        idx = report.source_indices[mutation.file_path]
-        idx ? mutation.diff(idx) : nil
+        report.diff_for(mutation)
       end
 
       def suggestion_for(result)
-        return nil unless @config.suggest_tests? && (result.survived? || result.uncovered?)
+        return nil unless @config.reporting.suggest_tests? && (result.survived? || result.uncovered?)
 
         Suggestion.for(result.mutation)
       end

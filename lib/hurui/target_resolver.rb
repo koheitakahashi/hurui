@@ -10,13 +10,12 @@ module Hurui
 
     Result = Data.define(:target_files, :line_ranges)
 
-    def self.resolve(entries:, line_ranges: {}, since: nil, exclude: [], git_exclude: nil, root: nil)
+    def self.resolve(entries:, line_ranges: {}, since: nil, exclude: [], root: nil)
       new(root: root).resolve(
         entries: entries,
         line_ranges: line_ranges,
         since: since,
-        exclude: exclude,
-        git_exclude: git_exclude
+        exclude: exclude
       )
     end
 
@@ -24,13 +23,13 @@ module Hurui
       @root = root
     end
 
-    def resolve(entries:, line_ranges: {}, since: nil, exclude: [], git_exclude: nil)
+    def resolve(entries:, line_ranges: {}, since: nil, exclude: [])
       files, parsed_ranges = parse_entries(entries)
       merged_ranges = merge_line_ranges(line_ranges || {}, parsed_ranges)
 
       if since
         only = files.empty? ? nil : files
-        diff = GitDiff.changed_lines(since, only_files: only, root: @root, excluded_prefixes: git_exclude)
+        diff = GitDiff.changed_lines(since, only_files: only, root: @root)
         files = diff.keys.sort
         merged_ranges = merge_line_ranges(merged_ranges, diff)
       end

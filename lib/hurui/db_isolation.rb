@@ -64,12 +64,13 @@ module Hurui
 
       return nil unless copy_worker_databases
 
+      db_cfg = config&.database
       token = SecureRandom.hex(4)
       case kind
       when :sqlite
-        Adapters::Sqlite.prepare(cfg, worker_count, token, tmp_dir: config&.sqlite_tmp_dir, logger: log)
+        Adapters::Sqlite.prepare(cfg, worker_count, token, tmp_dir: db_cfg&.sqlite_tmp_dir, logger: log)
       when :postgresql
-        Adapters::Postgresql.prepare(cfg, worker_count, token, maintenance_db: config&.pg_maintenance_db || "postgres", logger: log)
+        Adapters::Postgresql.prepare(cfg, worker_count, token, maintenance_db: db_cfg&.pg_maintenance_db || "postgres", logger: log)
       when :mysql
         Adapters::Mysql.prepare(cfg, worker_count, token, logger: log)
       end
@@ -122,7 +123,7 @@ module Hurui
       when :sqlite
         Adapters::Sqlite.cleanup(plan)
       when :postgresql
-        Adapters::Postgresql.cleanup(plan, maintenance_db: config&.pg_maintenance_db || "postgres", logger: log)
+        Adapters::Postgresql.cleanup(plan, maintenance_db: config&.database&.pg_maintenance_db || "postgres", logger: log)
       when :mysql
         Adapters::Mysql.cleanup(plan, logger: log)
       end
@@ -215,12 +216,6 @@ module Hurui
     rescue StandardError
       fallback_cfg
     end
-
-    # Backward-compatible delegates for unit specs and adapter helpers.
-    def resolve_sqlite_path(db_path) = Adapters::Sqlite.resolve_path(db_path)
-    def prepare_sqlite_clones(cfg, worker_count, token, tmp_dir: nil) = Adapters::Sqlite.prepare(cfg, worker_count, token, tmp_dir: tmp_dir)
-    def apply_sqlite_worker_pragmas(isolated_clone: false) = Adapters::Sqlite.apply_worker_pragmas(isolated_clone: isolated_clone)
-    def extract_mysql_charset_clause(sql) = Adapters::Mysql.extract_charset_clause(sql)
 
     def run_with_pool_parallelism(items, max_threads: 4, &block)
       return if items.empty?

@@ -120,20 +120,19 @@ module Hurui
       preload_path = config.effective_preload
       preload_digest = preload_path && File.exist?(preload_path) ? Digest::SHA256.file(preload_path).hexdigest : ""
       plugin_digests = config.require.sort.map { |entry| plugin_digest_for(entry) }.join(",")
+      mut_cfg = config.mutation
       Digest::SHA256.hexdigest([
         CACHE_SCHEMA_VERSION,
         Hurui::VERSION,
-        config.profile.to_s,
-        config.enable_operators.sort.join(","),
-        config.disable_operators.sort.join(","),
-        config.skip_sites.sort.join(","),
-        config.skip_heredoc_literals?.to_s,
-        config.skip_uncovered?.to_s,
-        config.probe_first?.to_s,
-        config.stop_on_kill?.to_s,
+        mut_cfg.profile.to_s,
+        mut_cfg.enable_operators.sort.join(","),
+        mut_cfg.disable_operators.sort.join(","),
+        mut_cfg.skip_sites.sort.join(","),
+        mut_cfg.skip_uncovered?.to_s,
+        mut_cfg.probe_first?.to_s,
         config.baseline?.to_s,
-        config.timeout.to_s,
-        config.timeout_factor.to_s,
+        config.timeout.seconds.to_s,
+        config.timeout.factor.to_s,
         Mutator::Operators.custom_operator_entries.keys.sort.join(","),
         plugin_digests,
         preload_digest

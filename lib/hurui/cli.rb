@@ -29,6 +29,7 @@ module Hurui
   class CLI
     COMMANDS = %w[run subjects operators init cache version help].freeze
     LEADING_VALUE_FLAGS = %w[-c --config -r --require].freeze
+    LEADING_BOOLEAN_FLAGS = %w[--no-config].freeze
 
     def initialize(argv, stdout: $stdout, stderr: $stderr, stdin: $stdin)
       @argv = argv.dup
@@ -99,7 +100,7 @@ module Hurui
         arg = @argv[idx]
         if LEADING_VALUE_FLAGS.include?(arg)
           idx += 2
-        elsif arg.start_with?("--config=", "--require=")
+        elsif LEADING_BOOLEAN_FLAGS.include?(arg) || arg.start_with?("--config=", "--require=")
           idx += 1
         else
           break
@@ -215,8 +216,8 @@ module Hurui
       config, targets_specified = parse_run_config(banner: "Usage: hurui [run|subjects|operators|init|cache|version|help] [options] [files...]")
       return 0 if config == :early_exit
 
-      if config.target_files.empty? && !targets_specified && config.since.nil?
-        @stderr.puts "hurui: no target files specified (pass files, directories, or --since REF)."
+      if config.target_files.empty? && config.include.empty? && !targets_specified && config.since.nil?
+        @stderr.puts "hurui: no target files specified (pass files, directories, configure `include:` in .hurui.yml, or pass --since REF)."
         return 2
       end
 
@@ -235,22 +236,16 @@ module Hurui
     def write_report_destination(config, report, dest, reporter, notice_io: @stdout)
       if dest.output
         output_path = config.resolve_in_root(dest.output)
-        output_text = render_report(reporter, report, io: nil)
+        output_text = reporter.render(report, color: false)
         FileUtils.mkdir_p(File.dirname(output_path)) unless File.dirname(output_path) == "."
         File.write(output_path, output_text)
         notice_io.puts "Wrote #{dest.format} report to #{dest.output}" unless config.quiet?
       else
         return if config.quiet? && reporter.quiet_suppressible?
 
-        output_text = render_report(reporter, report, io: @stdout)
+        output_text = reporter.render(report, color: config.reporting.color?(io: @stdout))
         @stdout.print(output_text)
       end
-    end
-
-    def render_report(reporter, report, io:)
-      render_method = reporter.method(:render)
-      accepts_io = render_method.parameters.any? { |kind, name| kind == :keyrest || (name == :io && %i[key keyreq].include?(kind)) }
-      accepts_io ? reporter.render(report, io: io) : reporter.render(report)
     end
 
     def with_clean_stdout_if_structured(needs_clean_stdout)
@@ -275,10 +270,14 @@ module Hurui
 
       read_stdin_files(files) if state.flags[:read_stdin]
       apply_state_arrays!(state, files)
-      state.opts_hash[:output] = nil if command == :subjects && !state.opts_hash.key?(:output)
-      state.opts_hash[:format] = :text if command == :subjects && state.formats.empty?
+      state.reporting[:format] = :text if command == :subjects && state.formats.empty?
+      merge_section_states!(state)
       targets_specified = !files.empty? || !state.opts_hash[:since].nil?
-      config = Config.load(**state.opts_hash)
+      config = Config.load(
+        state.flags[:config_file],
+        skip_config_file: state.flags[:skip_config_file],
+        **state.opts_hash
+      )
       [config, targets_specified]
     end
 
@@ -303,12 +302,20 @@ module Hurui
       hash[:target_files] = files unless files.empty?
       hash[:spec_files] = state.spec_files unless state.spec_files.empty?
       hash[:exclude] = state.exclude_patterns unless state.exclude_patterns.empty?
-      hash[:skip_sites] = state.skip_sites unless state.skip_sites.empty?
       hash[:targets] = state.targets unless state.targets.empty?
-      hash[:enable_operators] = state.enable_ops unless state.enable_ops.empty?
-      hash[:disable_operators] = state.disable_ops unless state.disable_ops.empty?
       hash[:require] = state.requires unless state.requires.empty?
-      hash[:formats] = state.formats unless state.formats.empty?
+      state.mutation[:skip_sites] = state.skip_sites unless state.skip_sites.empty?
+      state.mutation[:enable_operators] = state.enable_ops unless state.enable_ops.empty?
+      state.mutation[:disable_operators] = state.disable_ops unless state.disable_ops.empty?
+      state.reporting[:format] = state.formats unless state.formats.empty?
+    end
+
+    def merge_section_states!(state)
+      hash = state.opts_hash
+      %i[mutation specs reporting timeout database cache].each do |section|
+        section_hash = state.public_send(section)
+        hash[section] = section_hash unless section_hash.empty?
+      end
     end
   end
 end

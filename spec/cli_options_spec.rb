@@ -83,7 +83,7 @@ RSpec.describe Hurui::CLI do
 
         FileUtils.mkdir_p("tmp/yaml_cache")
         File.write("tmp/yaml_cache/ghi.json", "{}")
-        File.write("custom.yml", "cache_dir: tmp/yaml_cache\n")
+        File.write("custom.yml", "cache:\n  dir: tmp/yaml_cache\n")
         out_cfg = StringIO.new
         expect(described_class.new(%w[cache clear -c custom.yml], stdout: out_cfg).run).to eq(0)
         expect(out_cfg.string).to include("Cleared 1 cached file(s) from tmp/yaml_cache")
@@ -246,7 +246,7 @@ RSpec.describe Hurui::CLI do
         expect { JSON.parse(out_json.string) }.not_to raise_error
         expect(err_json.string).to include("Wrote html report to tmp/report2.html")
 
-        File.write(".hurui.yml", "formats:\n  - html:tmp/from_yaml.html\n")
+        File.write(".hurui.yml", "reporting:\n  format:\n    - html:tmp/from_yaml.html\n")
         out_ops_yml = StringIO.new
         expect(described_class.new(%w[operators --format json], stdout: out_ops_yml).run).to eq(0)
         expect { JSON.parse(out_ops_yml.string) }.not_to raise_error
@@ -269,7 +269,7 @@ RSpec.describe Hurui::CLI do
         File.write("lib/demo.rb", "class Demo\n  def add(val)\n    val + 1\n  end\nend\n")
         FileUtils.mkdir_p("tmp/yaml_cache")
         File.write("tmp/yaml_cache/entry.json", "{}")
-        File.write(".hurui.yml", "format: html\noutput: report.html\ncache_dir: tmp/yaml_cache\n")
+        File.write(".hurui.yml", "reporting:\n  format: html:report.html\ncache:\n  dir: tmp/yaml_cache\n")
 
         out_ops = StringIO.new
         expect(described_class.new(%w[operators], stdout: out_ops).run).to eq(0)
@@ -305,6 +305,10 @@ RSpec.describe Hurui::CLI do
         out_cache = StringIO.new
         expect(described_class.new(%w[-c .hurui.yml cache clear], stdout: out_cache).run).to eq(0)
         expect(out_cache.string).to include("Cleared 1 cached file(s)")
+
+        out_no_cfg = StringIO.new
+        expect(described_class.new(%w[--no-config operators], stdout: out_no_cfg).run).to eq(0)
+        expect(out_no_cfg.string).to include("comparison_operator")
 
         err_ops_extra = StringIO.new
         expect(described_class.new(%w[operators extra], stderr: err_ops_extra).run).to eq(2)

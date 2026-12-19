@@ -1,249 +1,211 @@
 # frozen_string_literal: true
 
-require "etc"
+require_relative "config/sections"
 require_relative "config/coercion"
 
 module Hurui
-  # Deeply immutable configuration object for a Hurui mutation testing run.
+  # Pure, deeply immutable configuration value object for a Hurui mutation testing run.
   #
-  # Use {Config.new} for programmatic configuration (does not implicitly read `.hurui.yml`
-  # or resolve targets/Git diffs; any explicitly specified `require:` plugins are still
-  # required prior to validation), or {Config.load} to load and merge `.hurui.yml` / `config/hurui.yml`.
+  # Use {Config.new} for pure programmatic construction (zero filesystem, Git, or plugin-loading
+  # side effects) or {Config.load} to load `.hurui.yml` / `config/hurui.yml`, require configured
+  # plugins via {PluginLoader}, and validate merged overrides.
   #
   # @api public
   class Config
     include Coercion
-
-    OutputTarget = Data.define(:format, :output)
+    extend Coercion::ClassMethods
 
     CONFIG_FILES = ConfigLoader::DEFAULT_FILES
-    VALID_FORMATS = Reporter::Registry::BUILTINS.keys.freeze
     VALID_PROFILES = %i[default light].freeze
-    VALID_SKIP_SITES = %i[logging debug_output error_messages requires].freeze
-    ADDITIVE_ARRAY_KEYS = %i[exclude skip_sites disable_operators require].freeze
+    VALID_SKIP_SITES = %i[logging debug_output error_messages requires heredocs].freeze
 
-    DEFAULTS = {
+    SECTION_DEFAULTS = {
+      mutation: {
+        profile: :default,
+        enable_operators: [].freeze,
+        disable_operators: [].freeze,
+        skip_sites: [].freeze,
+        skip_uncovered: true,
+        probe_first: false
+      }.freeze,
+      specs: {
+        preload: nil,
+        mappings: {}.freeze,
+        pattern: nil,
+        fallback_full_suite: false
+      }.freeze,
+      reporting: {
+        format: :text,
+        suggest_tests: false,
+        include_killed: false,
+        progress: true,
+        color: :auto
+      }.freeze,
+      timeout: {
+        seconds: nil,
+        factor: 10.0
+      }.freeze,
+      database: {
+        copy_workers: true,
+        pg_maintenance_db: "postgres",
+        sqlite_tmp_dir: nil
+      }.freeze,
+      cache: {
+        enabled: false,
+        dir: ".hurui/cache"
+      }.freeze
+    }.freeze
+
+    SECTION_CLASSES = {
+      mutation: Mutation,
+      specs: Specs,
+      reporting: Reporting,
+      timeout: Timeout,
+      database: Database,
+      cache: Cache
+    }.freeze
+
+    SECTION_KEYS = SECTION_DEFAULTS.keys.freeze
+
+    TOP_LEVEL_DEFAULTS = {
       root: nil,
       require: [].freeze,
-      target_files: [].freeze,
+      include: [].freeze,
       exclude: [].freeze,
-      git_exclude: nil,
-      spec_files: [].freeze,
-      spec_mappings: {}.freeze,
-      spec_pattern: nil,
+      min_score: 0.0,
+      jobs: nil,
+      fail_fast: nil,
+      target_files: [].freeze,
+      line_ranges: {}.freeze,
       since: nil,
       targets: [].freeze,
-      preload: nil,
-      jobs: nil,
-      timeout: nil,
-      timeout_factor: 10.0,
-      timeout_floor: 10.0,
-      timeout_ceiling: 60.0,
-      format: :text,
-      formats: nil,
-      output: nil,
-      min_score: 0.0,
-      fail_fast: nil,
-      profile: :default,
-      enable_operators: [].freeze,
-      disable_operators: [].freeze,
-      skip_uncovered: true,
-      skip_heredoc_literals: false,
-      skip_sites: [].freeze,
-      probe_first: false,
-      incremental: false,
-      cache_dir: ".hurui/cache",
+      spec_files: [].freeze,
       baseline: true,
-      stop_on_kill: true,
-      fallback_to_full_suite: false,
-      copy_worker_databases: true,
-      pg_maintenance_db: "postgres",
-      sqlite_tmp_dir: nil,
-      suggest_tests: false,
-      progress: true,
-      color: :auto,
-      line_ranges: {}.freeze,
-      include_killed: false,
       debug: false,
       quiet: false
     }.freeze
 
-    KNOWN_KEYS = (DEFAULTS.keys + ConfigLoader::KEY_ALIASES.keys + %i[config_file skip_config_file]).freeze
+    YAML_KNOWN_KEYS = (TOP_LEVEL_DEFAULTS.keys + SECTION_KEYS).freeze
+    KNOWN_KEYS = (YAML_KNOWN_KEYS + %i[output]).freeze
+    ADDITIVE_TOP_KEYS = %i[exclude require].freeze
+    ADDITIVE_SECTION_KEYS = {
+      mutation: %i[skip_sites disable_operators].freeze
+    }.freeze
 
-    attr_reader :root, :require, :target_files, :exclude, :git_exclude, :spec_files, :spec_mappings,
-                :spec_pattern, :since, :targets, :preload, :jobs, :timeout,
-                :timeout_factor, :timeout_floor, :timeout_ceiling,
-                :format, :formats, :output, :min_score, :fail_fast, :profile,
-                :enable_operators, :disable_operators,
-                :skip_uncovered, :skip_heredoc_literals, :skip_sites,
-                :probe_first, :incremental, :cache_dir, :baseline,
-                :stop_on_kill, :fallback_to_full_suite, :copy_worker_databases,
-                :pg_maintenance_db, :sqlite_tmp_dir,
-                :suggest_tests, :progress, :color, :line_ranges,
-                :include_killed, :verbose, :debug, :quiet, :config_file
+    attr_reader :root, :require, :include, :exclude, :min_score, :jobs, :fail_fast,
+                :target_files, :line_ranges, :since, :targets, :spec_files,
+                :baseline, :debug, :quiet,
+                :mutation, :specs, :reporting, :timeout, :database, :cache
 
-    # Loads `.hurui.yml` / `config/hurui.yml` (or an explicit `config_file`) and merges overrides.
+    # Loads `.hurui.yml` / `config/hurui.yml` (or an explicit `config_file`), loads configured
+    # plugins via {PluginLoader}, merges overrides, and returns a validated immutable {Config}.
     #
     # @api public
-    def self.load(config_file = nil, **options)
+    def self.load(config_file = nil, skip_config_file: false, **options)
       validate_option_keys!(options)
-      explicit_path = config_file || options.delete(:config_file)
-      skip_config = options.delete(:skip_config_file)
       root = options[:root] ? File.expand_path(options[:root].to_s) : nil
+      file_opts = skip_config_file ? {} : ConfigLoader.load(config_file, root: root)
+      validate_option_keys!(file_opts, source: config_file || "config file", allowed: YAML_KNOWN_KEYS)
 
-      file_opts = skip_config ? {} : ConfigLoader.load(explicit_path, root: root)
-      validate_option_keys!(file_opts, source: explicit_path || "config file")
       merged = merge_option_hashes(file_opts, options)
-      merged[:config_file] = explicit_path if explicit_path
+      validate_pre_plugin_options!(merged)
+      effective_root = merged[:root] ? File.expand_path(merged[:root]) : nil
+      PluginLoader.load!(merged[:require], root: effective_root) if merged[:require]
       new(**merged)
-    end
-
-    def self.validate_option_keys!(opts, source: "options")
-      unknown = opts.keys.map(&:to_sym) - KNOWN_KEYS
-      return if unknown.empty?
-
-      raise ConfigurationError, "Unknown configuration key(s) in #{source}: #{unknown.join(", ")}"
-    end
-
-    def self.merge_option_hashes(file_opts, cli_opts)
-      merged = {}
-      file_opts.each do |raw_key, val|
-        next if val.nil?
-
-        key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
-        merged[key] = val
-      end
-      cli_opts.each do |raw_key, val|
-        key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
-        if val.nil?
-          merged.delete(:output) if key == :output
-          next
-        end
-
-        merged[key] = if ADDITIVE_ARRAY_KEYS.include?(key) && !Array(merged[key]).empty?
-                        (Array(merged[key]) + Array(val)).uniq
-                      else
-                        val
-                      end
-      end
-      merged.delete(:formats) if cli_opts.key?(:format) && !cli_opts[:format].nil? && cli_opts[:formats].nil?
-      merged
-    end
-
-    def self.darwin_perf_cores
-      return @darwin_perf_cores if defined?(@darwin_perf_cores)
-
-      @darwin_perf_cores = begin
-        out = IO.popen(["/usr/sbin/sysctl", "-n", "hw.perflevel0.physicalcpu"], err: File::NULL, &:read)
-        Integer(out.to_s.strip, exception: false)
-      rescue StandardError
-        nil
-      end
     end
 
     def initialize(**options)
       self.class.validate_option_keys!(options)
-      options.delete(:skip_config_file)
-      @config_file = options.delete(:config_file)
-      merged = apply_defaults(options)
-      @root = merged[:root] ? File.expand_path(merged[:root].to_s).freeze : nil
+      output_override = options.delete(:output)
+      merged = TOP_LEVEL_DEFAULTS.merge(options)
 
-      assign_attributes!(merged)
-      load_required_plugins!
+      assign_top_level!(merged)
+      assign_sections!(merged, output_override: output_override)
       validate_values!
       freeze
     end
 
-    # Returns a new immutable {Config} with the given overrides applied.
+    # Returns a new immutable {Config} with the given overrides applied (deep-merging sections).
     #
     # @api public
     def with(**overrides)
       self.class.validate_option_keys!(overrides)
       base = to_h
-      base[:jobs] = @raw_jobs
-      base[:config_file] = @config_file if @config_file
-      overrides.each do |raw_key, val|
-        key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
-        base[key] = val
-      end
-      base[:formats] = nil if overrides.key?(:format) && !overrides.key?(:formats)
+      apply_with_overrides!(base, overrides)
       self.class.new(**base)
     end
 
     # Returns a plain Hash representation of all canonical configuration attributes.
+    # `Config.new(**config.to_h) == config` always holds.
     #
     # @api public
     def to_h
       {
-        root: @root, require: @require, target_files: @target_files, exclude: @exclude, git_exclude: @git_exclude,
-        spec_files: @spec_files, spec_mappings: @spec_mappings, spec_pattern: @spec_pattern,
-        since: @since, targets: @targets, preload: @preload, jobs: @jobs, timeout: @timeout,
-        timeout_factor: @timeout_factor, timeout_floor: @timeout_floor, timeout_ceiling: @timeout_ceiling,
-        format: @format, formats: @formats, output: @output, min_score: @min_score, fail_fast: @fail_fast,
-        profile: @profile, enable_operators: @enable_operators, disable_operators: @disable_operators,
-        skip_uncovered: @skip_uncovered, skip_heredoc_literals: @skip_heredoc_literals,
-        skip_sites: @skip_sites, probe_first: @probe_first, incremental: @incremental,
-        cache_dir: @cache_dir, baseline: @baseline, stop_on_kill: @stop_on_kill,
-        fallback_to_full_suite: @fallback_to_full_suite, copy_worker_databases: @copy_worker_databases,
-        pg_maintenance_db: @pg_maintenance_db, sqlite_tmp_dir: @sqlite_tmp_dir,
-        suggest_tests: @suggest_tests, progress: @progress, color: @color,
-        line_ranges: @line_ranges, include_killed: @include_killed, debug: @debug, quiet: @quiet
+        root: @root,
+        require: @require,
+        include: @include,
+        exclude: @exclude,
+        min_score: @min_score,
+        jobs: @jobs,
+        fail_fast: @fail_fast,
+        target_files: @target_files,
+        line_ranges: @line_ranges,
+        since: @since,
+        targets: @targets,
+        spec_files: @spec_files,
+        baseline: @baseline,
+        debug: @debug,
+        quiet: @quiet,
+        mutation: @mutation.to_h,
+        specs: @specs.to_h,
+        reporting: @reporting.to_config_hash,
+        timeout: @timeout.to_h,
+        database: @database.to_h,
+        cache: @cache.to_h
       }
+    end
+
+    def ==(other)
+      other.is_a?(self.class) && to_h == other.to_h
+    end
+    alias eql? ==
+
+    def hash
+      to_h.hash
     end
 
     # Resolves directories, `file:line-range` specs, `--since` diffs, and `--exclude` filters on demand.
     #
     # @api public
     def resolve_targets
+      entries = @target_files.empty? ? @include : @target_files
       TargetResolver.resolve(
-        entries: @target_files,
+        entries: entries,
         line_ranges: @line_ranges,
         since: @since,
         exclude: @exclude,
-        git_exclude: @git_exclude,
         root: @root
       )
+    end
+
+    # Returns the effective number of parallel workers (auto-detecting CPU cores when `jobs` is nil).
+    #
+    # @api public
+    def effective_jobs
+      return [@jobs, 1].max if @jobs
+
+      Platform.default_jobs
     end
 
     # Returns the list of {OutputTarget} destinations configured for reporting.
     #
     # @api public
-    def output_targets
-      return [OutputTarget.new(format: @format, output: @output)] if @formats.nil? || @formats.empty?
-      return [OutputTarget.new(format: @formats.first.format, output: @output)] if @formats.length == 1 && @formats.first.output.nil? && @output
+    def output_targets = @reporting.output_targets
 
-      @formats
-    end
-
-    def target = @targets.first
-    def light? = @profile == :light
-    def strict? = !light?
-    def skip_uncovered? = @skip_uncovered
-    def skip_heredoc_literals? = @skip_heredoc_literals
-    def probe_first? = @probe_first
-    def incremental? = @incremental
     def baseline? = @baseline
-    def stop_on_kill? = @stop_on_kill
-    def fallback_to_full_suite? = @fallback_to_full_suite
-    def copy_worker_databases? = @copy_worker_databases
-    def suggest_tests? = @suggest_tests
-    def progress? = @progress && !@quiet
-    def include_killed? = @include_killed
-    def verbose? = @include_killed
     def debug? = @debug
     def quiet? = @quiet
-    def json? = @format == :json
-    def html? = @format == :html
-    def github? = @format == :github
-    def text? = @format == :text
-
-    def color?(io: $stdout)
-      return false if @color == false
-      return true if @color == true
-      return false if ENV.key?("NO_COLOR") && !ENV["NO_COLOR"].empty?
-
-      io.respond_to?(:tty?) && io.tty?
-    end
+    def progress? = @reporting.progress? && !@quiet
 
     def excluded_path?(path)
       return false if @exclude.empty?
@@ -252,8 +214,8 @@ module Hurui
     end
 
     def effective_preload
-      return nil if @preload == false
-      return resolve_in_root(@preload) if @preload
+      return nil if @specs.preload == false
+      return resolve_in_root(@specs.preload) if @specs.preload
 
       %w[spec/rails_helper.rb spec/spec_helper.rb]
         .map { |path| resolve_in_root(path) }
@@ -261,14 +223,7 @@ module Hurui
     end
 
     def effective_timeout(baseline_sec = nil, worker_count: 1)
-      return @timeout if @timeout&.positive?
-
-      contention = worker_count > 1 ? (1.0 + ((worker_count - 1) * 0.25)) : 1.0
-      floor = [@timeout_floor * [contention, 2.0].min, @timeout_ceiling].min
-      return floor unless baseline_sec&.positive?
-
-      computed = baseline_sec * @timeout_factor * contention
-      computed.clamp(floor, @timeout_ceiling)
+      @timeout.effective_seconds(baseline_sec, worker_count: worker_count)
     end
 
     def subject_matches_target?(subject)
@@ -283,74 +238,131 @@ module Hurui
 
     private
 
-    def apply_defaults(options)
-      merged = DEFAULTS.dup
-      options.each do |raw_key, val|
-        next if val.nil?
+    def apply_with_overrides!(base, overrides)
+      reporting_override = overrides[:reporting]
+      reporting_sets_format = reporting_override.is_a?(Reporting) ||
+                              (reporting_override.is_a?(Hash) &&
+                               self.class.symbolize_hash_keys(reporting_override, source: :reporting).key?(:format))
 
-        key = ConfigLoader::KEY_ALIASES.fetch(raw_key.to_sym, raw_key.to_sym)
-        merged[key] = val
+      overrides.each do |raw_key, val|
+        key = raw_key.to_sym
+        if key == :output
+          base[:reporting] = base[:reporting].merge(format: @reporting.format) if !reporting_sets_format && @reporting.formats.length == 1
+          base[:output] = val
+        elsif SECTION_KEYS.include?(key) && val.is_a?(Hash)
+          base[key] = base[key].merge(self.class.symbolize_hash_keys(val, source: key))
+        else
+          base[key] = val
+        end
       end
-      merged
     end
 
-    def assign_attributes!(merged)
-      assign_target_attrs!(merged)
-      assign_execution_attrs!(merged)
-      assign_feature_flags!(merged)
-    end
-
-    def assign_target_attrs!(merged)
-      @require = freeze_string_list(merged[:require])
-      @target_files = freeze_string_list(merged[:target_files])
-      @exclude = freeze_string_list(merged[:exclude])
-      @git_exclude = merged[:git_exclude] ? Array(merged[:git_exclude]).map { |val| val.to_s.freeze }.freeze : nil
-      @spec_files = freeze_string_list(merged[:spec_files])
-      @spec_mappings = normalize_mappings(merged[:spec_mappings])
-      @spec_pattern = merged[:spec_pattern]&.to_s&.freeze
-      @since = merged[:since]&.to_s&.freeze
-      @targets = Array(merged[:targets]).map { |val| val.to_s.freeze }.reject(&:empty?).uniq.freeze
-      @enable_operators = parse_symbol_list(merged[:enable_operators], key: :enable_operators)
-      @disable_operators = parse_symbol_list(merged[:disable_operators], key: :disable_operators)
-      @skip_sites = parse_symbol_list(merged[:skip_sites], key: :skip_sites)
-      @line_ranges = normalize_line_ranges(merged[:line_ranges])
-    end
-
-    def assign_execution_attrs!(merged)
-      @preload = merged[:preload] == false ? false : merged[:preload]&.to_s&.freeze
-      @raw_jobs = merged[:jobs].nil? ? nil : parse_integer(merged[:jobs], key: :jobs)
-      @jobs = resolve_jobs(@raw_jobs)
-      @timeout = merged[:timeout].nil? ? nil : parse_float(merged[:timeout], key: :timeout)
-      @timeout_factor = parse_float(merged[:timeout_factor], key: :timeout_factor)
-      @timeout_floor = parse_float(merged[:timeout_floor], key: :timeout_floor)
-      @timeout_ceiling = parse_float(merged[:timeout_ceiling], key: :timeout_ceiling)
-      @formats = parse_formats(merged[:formats])
-      @format = @formats ? @formats.first.format : parse_symbol(merged[:format], key: :format)
-      @output = merged[:output]&.to_s&.freeze
+    def assign_top_level!(merged)
+      @root = merged[:root].nil? ? nil : File.expand_path(parse_optional_string(merged[:root], key: :root)).freeze
+      @require = freeze_string_list(merged[:require], key: :require)
+      @include = freeze_string_list(merged[:include], key: :include)
+      @exclude = freeze_string_list(merged[:exclude], key: :exclude)
       @min_score = parse_float(merged[:min_score], key: :min_score)
+      @jobs = merged[:jobs].nil? ? nil : parse_integer(merged[:jobs], key: :jobs)
       @fail_fast = merged[:fail_fast].nil? ? nil : parse_integer(merged[:fail_fast], key: :fail_fast)
-      @profile = parse_symbol(merged[:profile], key: :profile)
-      @cache_dir = merged[:cache_dir].to_s.freeze
-      @pg_maintenance_db = merged[:pg_maintenance_db].to_s.freeze
-      @sqlite_tmp_dir = merged[:sqlite_tmp_dir]&.to_s&.freeze
-      @color = parse_color(merged[:color])
-    end
-
-    def assign_feature_flags!(merged)
-      @skip_uncovered = parse_boolean(merged[:skip_uncovered], key: :skip_uncovered)
-      @skip_heredoc_literals = parse_boolean(merged[:skip_heredoc_literals], key: :skip_heredoc_literals)
-      @probe_first = parse_boolean(merged[:probe_first], key: :probe_first)
-      @incremental = parse_boolean(merged[:incremental], key: :incremental)
+      @target_files = freeze_string_list(merged[:target_files], key: :target_files)
+      @line_ranges = normalize_line_ranges(merged[:line_ranges])
+      @since = parse_optional_string(merged[:since], key: :since)
+      @targets = freeze_string_list(merged[:targets], key: :targets)
+      @spec_files = freeze_string_list(merged[:spec_files], key: :spec_files)
       @baseline = parse_boolean(merged[:baseline], key: :baseline)
-      @stop_on_kill = parse_boolean(merged[:stop_on_kill], key: :stop_on_kill)
-      @fallback_to_full_suite = parse_boolean(merged[:fallback_to_full_suite], key: :fallback_to_full_suite)
-      @copy_worker_databases = parse_boolean(merged[:copy_worker_databases], key: :copy_worker_databases)
-      @suggest_tests = parse_boolean(merged[:suggest_tests], key: :suggest_tests)
-      @progress = parse_boolean(merged[:progress], key: :progress)
-      @include_killed = parse_boolean(merged[:include_killed], key: :include_killed)
-      @verbose = @include_killed
       @debug = parse_boolean(merged[:debug], key: :debug)
       @quiet = parse_boolean(merged[:quiet], key: :quiet)
+    end
+
+    def assign_sections!(merged, output_override:)
+      @mutation = build_mutation_section(merged[:mutation])
+      @specs = build_specs_section(merged[:specs])
+      @reporting = build_reporting_section(merged[:reporting], output_override: output_override)
+      @timeout = build_timeout_section(merged[:timeout])
+      @database = build_database_section(merged[:database])
+      @cache = build_cache_section(merged[:cache])
+    end
+
+    def extract_section_hash(section, raw)
+      return SECTION_DEFAULTS[section] if raw.nil?
+
+      expected_class = SECTION_CLASSES[section]
+      return raw.respond_to?(:to_config_hash) ? raw.to_config_hash : raw.to_h if raw.is_a?(expected_class)
+      raise ConfigurationError, "Invalid #{section} section: expected a Hash or #{expected_class}, got #{raw.class}" unless raw.is_a?(Hash)
+
+      normalized = raw.each_with_object({}) do |(key, val), acc|
+        raise ConfigurationError, "Invalid key '#{key.inspect}' in #{section}" unless key.is_a?(String) || key.is_a?(Symbol)
+
+        acc[key.to_sym] = val
+      end
+      unknown = normalized.keys - SECTION_DEFAULTS[section].keys
+      raise ConfigurationError, "Unknown configuration key(s) in #{section}: #{unknown.join(", ")}" unless unknown.empty?
+
+      SECTION_DEFAULTS[section].merge(normalized)
+    end
+
+    def build_mutation_section(raw)
+      opts = extract_section_hash(:mutation, raw)
+      Mutation.new(
+        profile: parse_symbol(opts[:profile], key: :"mutation.profile"),
+        enable_operators: parse_symbol_list(opts[:enable_operators], key: :"mutation.enable_operators"),
+        disable_operators: parse_symbol_list(opts[:disable_operators], key: :"mutation.disable_operators"),
+        skip_sites: parse_symbol_list(opts[:skip_sites], key: :"mutation.skip_sites"),
+        skip_uncovered: parse_boolean(opts[:skip_uncovered], key: :"mutation.skip_uncovered"),
+        probe_first: parse_boolean(opts[:probe_first], key: :"mutation.probe_first")
+      )
+    end
+
+    def build_specs_section(raw)
+      opts = extract_section_hash(:specs, raw)
+      Specs.new(
+        preload: parse_preload(opts[:preload]),
+        mappings: normalize_mappings(opts[:mappings]),
+        pattern: parse_optional_string(opts[:pattern], key: :"specs.pattern"),
+        fallback_full_suite: parse_boolean(opts[:fallback_full_suite], key: :"specs.fallback_full_suite")
+      )
+    end
+
+    def build_reporting_section(raw, output_override:)
+      opts = extract_section_hash(:reporting, raw)
+      Reporting.new(
+        formats: parse_formats(opts[:format], output_override: output_override),
+        suggest_tests: parse_boolean(opts[:suggest_tests], key: :"reporting.suggest_tests"),
+        include_killed: parse_boolean(opts[:include_killed], key: :"reporting.include_killed"),
+        progress: parse_boolean(opts[:progress], key: :"reporting.progress"),
+        color: parse_color(opts[:color])
+      )
+    end
+
+    def build_timeout_section(raw)
+      opts = extract_section_hash(:timeout, raw)
+      Timeout.new(
+        seconds: opts[:seconds].nil? ? nil : parse_float(opts[:seconds], key: :"timeout.seconds"),
+        factor: parse_float(opts[:factor], key: :"timeout.factor")
+      )
+    end
+
+    def build_database_section(raw)
+      opts = extract_section_hash(:database, raw)
+      pg_db = opts[:pg_maintenance_db]
+      raise ConfigurationError, "Invalid database.pg_maintenance_db '#{pg_db.inspect}': expected a non-empty String" unless pg_db.is_a?(String) && !pg_db.empty?
+
+      Database.new(
+        copy_workers: parse_boolean(opts[:copy_workers], key: :"database.copy_workers"),
+        pg_maintenance_db: pg_db.freeze,
+        sqlite_tmp_dir: parse_optional_string(opts[:sqlite_tmp_dir], key: :"database.sqlite_tmp_dir")
+      )
+    end
+
+    def build_cache_section(raw)
+      opts = extract_section_hash(:cache, raw)
+      raise ConfigurationError, "Invalid cache.dir '#{opts[:dir].inspect}': expected a non-empty String" unless opts[:dir].is_a?(String) && !opts[:dir].empty?
+
+      Cache.new(
+        enabled: parse_boolean(opts[:enabled], key: :"cache.enabled"),
+        dir: opts[:dir].to_s.freeze
+      )
     end
 
     def validate_values!
@@ -359,35 +371,15 @@ module Hurui
       validate_operators!
     end
 
-    def load_required_plugins!
-      @require.each do |entry|
-        local_candidate = resolve_in_root(entry)
-        local_rb = local_candidate.end_with?(".rb") ? local_candidate : "#{local_candidate}.rb"
-        if File.file?(local_candidate)
-          Kernel.require(File.expand_path(local_candidate))
-        elsif File.file?(local_rb)
-          Kernel.require(File.expand_path(local_rb))
-        else
-          Kernel.require(entry)
-        end
-      rescue LoadError => error
-        raise ConfigurationError, "Failed to require plugin '#{entry}': #{error.message}"
-      end
-    end
-
     def validate_enums!
-      if @output && @formats && (@formats.length > 1 || !@formats.first.output.nil?)
-        raise ConfigurationError, "Cannot combine --output with multiple formats or inline FMT:FILE output"
-      end
-
       output_targets.each do |dest|
         next if Reporter::Registry.registered?(dest.format)
 
         raise ConfigurationError, "Invalid format '#{dest.format}'. Expected one of: #{Reporter::Registry.formats.join(", ")}"
       end
-      raise ConfigurationError, "Invalid profile '#{@profile}'. Expected one of: #{VALID_PROFILES.join(", ")}" unless VALID_PROFILES.include?(@profile)
+      raise ConfigurationError, "Invalid profile '#{@mutation.profile}'. Expected one of: #{VALID_PROFILES.join(", ")}" unless VALID_PROFILES.include?(@mutation.profile)
 
-      invalid_sites = @skip_sites - VALID_SKIP_SITES
+      invalid_sites = @mutation.skip_sites - VALID_SKIP_SITES
       return if invalid_sites.empty?
 
       raise ConfigurationError, "Invalid skip_sites #{invalid_sites.join(", ")}. Expected subset of: #{VALID_SKIP_SITES.join(", ")}"
@@ -399,32 +391,20 @@ module Hurui
         raise ConfigurationError, "Invalid min_score '#{@min_score}': must be between 0.0 and 1.0#{hint}"
       end
 
-      raise ConfigurationError, "Invalid jobs '#{@raw_jobs}': must be >= 1" if !@raw_jobs.nil? && @raw_jobs < 1
+      raise ConfigurationError, "Invalid jobs '#{@jobs}': must be >= 1" if !@jobs.nil? && @jobs < 1
       raise ConfigurationError, "Invalid fail_fast '#{@fail_fast}': must be >= 1" if !@fail_fast.nil? && @fail_fast < 1
-      raise ConfigurationError, "Invalid timeout '#{@timeout}': must be > 0" if !@timeout.nil? && @timeout <= 0.0
-      raise ConfigurationError, "Timeout parameters (factor, floor, ceiling) must be > 0" if @timeout_factor <= 0.0 || @timeout_floor <= 0.0 || @timeout_ceiling <= 0.0
-      return unless @timeout_floor > @timeout_ceiling
+      raise ConfigurationError, "Invalid timeout.seconds '#{@timeout.seconds}': must be > 0" if !@timeout.seconds.nil? && @timeout.seconds <= 0.0
+      return unless @timeout.factor <= 0.0
 
-      raise ConfigurationError, "Invalid timeout bounds: timeout_floor (#{@timeout_floor}) cannot exceed timeout_ceiling (#{@timeout_ceiling})"
+      raise ConfigurationError, "Invalid timeout.factor '#{@timeout.factor}': must be > 0"
     end
 
     def validate_operators!
       known = Mutator::Operators.names
-      invalid = (@enable_operators + @disable_operators).uniq - known
+      invalid = (@mutation.enable_operators + @mutation.disable_operators).uniq - known
       return if invalid.empty?
 
       raise ConfigurationError, "Unknown mutation operator(s): #{invalid.join(", ")}. Known operators: #{known.join(", ")}"
-    end
-
-    def resolve_jobs(value)
-      return [value, 1].max if value
-
-      if RUBY_PLATFORM.include?("darwin")
-        p_cores = self.class.darwin_perf_cores
-        return [p_cores, 1].max if p_cores&.positive?
-      end
-
-      [Etc.nprocessors, 1].max
     end
   end
 end

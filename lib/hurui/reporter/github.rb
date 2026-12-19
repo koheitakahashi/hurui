@@ -10,11 +10,11 @@ module Hurui
     class Github < Base
       def structured? = true
 
-      def render(report, io: nil)
-        _ = io
+      def render(report, color: false)
+        _ = color
         lines = []
 
-        if report.baseline_failed
+        if report.baseline_failed?
           lines << "::error title=Hurui Baseline Failed::#{escape_data(report.baseline_error.to_s)}"
           return "#{lines.join("\n")}\n"
         end
@@ -31,16 +31,18 @@ module Hurui
                   "Survived: #{report.survived} | Uncovered: #{report.uncovered} | " \
                   "Timeout: #{report.timeouts} | Error: #{report.errors}"
 
-        if report.passed?(min_score: @config.min_score)
+        if report.passed?
           "::notice title=Hurui Mutation Report::#{escape_data(summary)}"
         elsif report.fail_fast_triggered?
-          "::error title=Hurui Fail-Fast Triggered::#{escape_data("#{summary} (fail_fast: #{@config.fail_fast})")}"
+          limit = report.fail_fast_limit || @config.fail_fast
+          suffix = limit ? " (fail_fast: #{limit})" : ""
+          "::error title=Hurui Fail-Fast Triggered::#{escape_data("#{summary}#{suffix}")}"
         elsif report.errors.positive?
           "::error title=Hurui Execution Errors::#{escape_data(summary)}"
         elsif report.total.positive? && report.denominator.zero? && report.unresolved.positive?
           "::error title=Hurui Unresolved Specs::#{escape_data(summary)}"
         else
-          min_pct = format("%.2f%%", @config.min_score * 100.0)
+          min_pct = format("%.2f%%", report.min_score * 100.0)
           "::error title=Hurui Minimum Score Not Met::#{escape_data("#{summary} (min_score: #{min_pct})")}"
         end
       end

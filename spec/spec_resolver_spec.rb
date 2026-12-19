@@ -17,8 +17,7 @@ RSpec.describe Hurui::SpecResolver do
         File.write("spec/custom/special_spec.rb", "")
 
         cfg = Hurui::Config.new(
-          skip_config_file: true,
-          spec_mappings: { "app/models/special.rb" => ["spec/custom/special_spec.rb"] }
+          specs: { mappings: { "app/models/special.rb" => ["spec/custom/special_spec.rb"] } }
         )
         resolver = described_class.new(cfg)
 
@@ -32,23 +31,23 @@ RSpec.describe Hurui::SpecResolver do
     end
   end
 
-  it "supports fallback_to_full_suite and explicit spec_files" do
+  it "supports fallback_full_suite and explicit spec_files" do
     Dir.mktmpdir do |dir|
       Dir.chdir(dir) do
         FileUtils.mkdir_p("spec/models")
         File.write("spec/models/a_spec.rb", "")
         File.write("spec/models/b_spec.rb", "")
 
-        cfg_fb = Hurui::Config.new(skip_config_file: true, fallback_to_full_suite: true)
+        cfg_fb = Hurui::Config.new(specs: { fallback_full_suite: true })
         expect(described_class.new(cfg_fb).resolve("app/models/mystery.rb")).to eq(["spec/models/a_spec.rb", "spec/models/b_spec.rb"])
 
-        cfg_exp = Hurui::Config.new(skip_config_file: true, spec_files: ["spec/models/b_spec.rb"])
+        cfg_exp = Hurui::Config.new(spec_files: ["spec/models/b_spec.rb"])
         expect(described_class.new(cfg_exp).resolve("app/models/mystery.rb")).to eq(["spec/models/b_spec.rb"])
       end
     end
   end
 
-  it "supports glob/directory spec_mappings, combines direct+grouped specs, and avoids deep basename false matches" do
+  it "supports glob/directory specs.mappings, combines direct+grouped specs, and avoids deep basename false matches" do
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, "spec/services"))
       FileUtils.mkdir_p(File.join(dir, "spec/models/order"))
@@ -60,9 +59,8 @@ RSpec.describe Hurui::SpecResolver do
       File.write(File.join(dir, "spec/reporter/text_spec.rb"), "")
 
       cfg = Hurui::Config.new(
-        skip_config_file: true,
         root: dir,
-        spec_mappings: { "app/services/**/*.rb" => ["spec/services/"] }
+        specs: { mappings: { "app/services/**/*.rb" => ["spec/services/"] } }
       )
       resolver = described_class.new(cfg)
 

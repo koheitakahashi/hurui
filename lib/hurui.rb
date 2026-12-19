@@ -30,16 +30,18 @@ module Hurui
   # @api public
   class GitError < Error; end
 
-  autoload :Config,         File.expand_path("hurui/config", __dir__)
-  autoload :ConfigLoader,   File.expand_path("hurui/config_loader", __dir__)
-  autoload :TargetResolver, File.expand_path("hurui/target_resolver", __dir__)
-  autoload :Mutation,       File.expand_path("hurui/mutation", __dir__)
-  autoload :MutationResult, File.expand_path("hurui/mutation_result", __dir__)
-  autoload :RunReport,      File.expand_path("hurui/run_report", __dir__)
-  autoload :Subject,        File.expand_path("hurui/subject", __dir__)
-  autoload :Runner,         File.expand_path("hurui/runner", __dir__)
-  autoload :CLI,            File.expand_path("hurui/cli", __dir__)
-  autoload :Cache,          File.expand_path("hurui/cache", __dir__)
+  autoload :Config,           File.expand_path("hurui/config", __dir__)
+  autoload :ConfigLoader,     File.expand_path("hurui/config_loader", __dir__)
+  autoload :PluginLoader,     File.expand_path("hurui/plugin_loader", __dir__)
+  autoload :TargetResolver,   File.expand_path("hurui/target_resolver", __dir__)
+  autoload :Mutation,         File.expand_path("hurui/mutation", __dir__)
+  autoload :MutationResult,   File.expand_path("hurui/mutation_result", __dir__)
+  autoload :RunReport,        File.expand_path("hurui/run_report", __dir__)
+  autoload :Subject,          File.expand_path("hurui/subject", __dir__)
+  autoload :ExtractedSubject, File.expand_path("hurui/extracted_subject", __dir__)
+  autoload :Runner,           File.expand_path("hurui/runner", __dir__)
+  autoload :CLI,              File.expand_path("hurui/cli", __dir__)
+  autoload :Cache,            File.expand_path("hurui/cache", __dir__)
 
   autoload :IPC,              File.expand_path("hurui/ipc", __dir__)
   autoload :Logger,           File.expand_path("hurui/logger", __dir__)
@@ -168,16 +170,36 @@ module Hurui
     private
 
     def coerce_config(config, **options)
-      case config
-      when Config
-        options.empty? ? config : config.with(**options)
-      when String, Array
-        Config.new(target_files: Array(config), **options)
-      when nil
-        Config.new(**options)
-      else
+      unless config.nil? || config.is_a?(Config) || config.is_a?(String) || config.is_a?(Array)
         raise ArgumentError, "Expected Hurui::Config, String, Array, or nil; got #{config.class}"
       end
+
+      load_inline_plugins!(config, options)
+      cfg = case config
+            when Config
+              options.empty? ? config : config.with(**options)
+            when String, Array
+              Config.new(target_files: Array(config), **options)
+            else
+              Config.new(**options)
+            end
+      PluginLoader.load!(cfg.require, root: cfg.root) unless cfg.require.empty?
+      cfg
+    end
+
+    def load_inline_plugins!(config, options)
+      entries = options[:require]
+      return if entries.nil?
+
+      Config.validate_option_keys!(options)
+      root = if options.key?(:root)
+               options[:root]
+             elsif config.is_a?(Config)
+               config.root
+             end
+      Config.validate_pre_plugin_options!(root: root, require: entries)
+      effective_root = root ? File.expand_path(root) : nil
+      PluginLoader.load!(entries, root: effective_root)
     end
   end
 end

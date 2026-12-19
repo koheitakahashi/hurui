@@ -131,7 +131,7 @@ module Hurui
       return result_hash(:unresolved, t0, error_message: "No RSpec examples found in resolved spec files") if all_indices.empty?
 
       covering = @coverage.covering_examples_for(mutation, allowed_set, file_path: resolve_path(mutation.file_path))
-      return result_hash(:uncovered, t0) if covering.empty? && @coverage.available? && @config.skip_uncovered?
+      return result_hash(:uncovered, t0) if covering.empty? && @coverage.available? && @config.mutation.skip_uncovered?
 
       primary = covering.empty? ? all_indices : covering
       ordered = order_candidates(primary, mutation.subject_name, mutation.line)
@@ -144,7 +144,7 @@ module Hurui
 
       if covering.any? && needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
         remaining = (all_indices - covering).sort_by { |idx| @example_durations[idx] || 0.0 }
-        outcome = run_candidate_list(remaining, mutation, schemata_active, probe_on_kill, state, t0, stop_immediately: true)
+        outcome = run_candidate_list(remaining, mutation, schemata_active, probe_on_kill, state, t0)
         return outcome if outcome
       end
 
@@ -170,7 +170,7 @@ module Hurui
     end
 
     def baseline_timeout_sec
-      [@config.timeout_ceiling * 4.0, 300.0].max
+      [Config::Timeout::DEFAULT_CEILING * 4.0, 300.0].max
     end
 
     def read_baseline_payload_with_timeout(r_io, pid)
@@ -269,7 +269,7 @@ module Hurui
       payload[:ok]
     end
 
-    def run_candidate_list(indices, mutation, schemata_active, probe_on_kill, state, started_at, stop_immediately: false)
+    def run_candidate_list(indices, mutation, schemata_active, probe_on_kill, state, started_at)
       indices.each do |idx|
         entry = @entries[idx]
         state[:examples_run] += 1
@@ -285,7 +285,7 @@ module Hurui
 
         record_killer(mutation.subject_name, mutation.line, idx)
         state[:first_killer] ||= entry.id
-        return result_hash(:killed, started_at, killing_test: state[:first_killer], examples_run: state[:examples_run]) if stop_immediately || @config.stop_on_kill?
+        return result_hash(:killed, started_at, killing_test: state[:first_killer], examples_run: state[:examples_run])
       end
       nil
     end

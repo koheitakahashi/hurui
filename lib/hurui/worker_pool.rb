@@ -16,17 +16,16 @@ module Hurui
 
     def initialize(
       config:,
+      integration:,
       schemata_plan:,
       installed_schemata_ids:,
       mutations_by_id:,
       spec_files_by_source:,
       timeout_sec:,
-      integration: nil,
-      rspec_runner: nil,
       logger: nil
     )
       @config = config
-      @integration = integration || rspec_runner
+      @integration = integration
       @schemata_plan = schemata_plan
       @installed_schemata_ids = installed_schemata_ids
       @mutations_by_id = mutations_by_id
@@ -46,10 +45,10 @@ module Hurui
       return yield if @session_active
 
       ensure_fork_supported!
-      worker_count = max_workers.clamp(1, @config.jobs)
+      worker_count = max_workers.clamp(1, @config.effective_jobs)
       @db_plan = DbIsolation.prepare_workers(
         worker_count: worker_count,
-        copy_worker_databases: @config.copy_worker_databases?,
+        copy_worker_databases: @config.database.copy_workers?,
         config: @config,
         logger: @logger
       )
@@ -245,19 +244,20 @@ module Hurui
 
         mut_id, retries, = item
         mutation = @mutations_by_id[mut_id]
-        status = raw[:status]
+        outcome = coerce_outcome(raw)
+        status = outcome.status
 
         if %i[poisoned transient_error].include?(status)
           needs_respawn = true
           if retries.positive?
             queue.unshift([mut_id, retries - 1, true])
           else
-            res = build_result(mutation, :error, raw)
+            res = build_result(mutation, :error, outcome)
             results_by_id[mut_id] = res
             yield(res)
           end
         else
-          res = build_result(mutation, status, raw)
+          res = build_result(mutation, status, outcome)
           results_by_id[mut_id] = res
           yield(res)
         end
@@ -265,14 +265,26 @@ module Hurui
       needs_respawn
     end
 
-    def build_result(mutation, status, raw)
+    def coerce_outcome(raw)
+      return raw if raw.is_a?(Integration::MutationOutcome)
+
+      Integration::MutationOutcome.new(
+        status: raw[:status],
+        killing_test: raw[:killing_test],
+        examples_run: raw[:examples_run].to_i,
+        duration: raw[:duration].to_f,
+        error_message: raw[:error_message]
+      )
+    end
+
+    def build_result(mutation, status, outcome)
       MutationResult.new(
         mutation: mutation,
         status: status,
-        duration: raw[:duration].to_f,
-        killing_test: status == :error ? nil : raw[:killing_test],
-        examples_run: raw[:examples_run].to_i,
-        error_message: raw[:error_message]
+        duration: outcome.duration.to_f,
+        killing_test: status == :error ? nil : outcome.killing_test,
+        examples_run: outcome.examples_run.to_i,
+        error_message: outcome.error_message
       )
     end
 
@@ -352,8 +364,9 @@ module Hurui
         batch_results = []
         ids.each do |mut_id|
           raw = execute_one_in_worker(mut_id)
-          batch_results << raw
-          break if %i[poisoned transient_error].include?(raw[:status])
+          outcome = coerce_outcome(raw)
+          batch_results << outcome
+          break if %i[poisoned transient_error].include?(outcome.status)
         end
 
         IPC.write_frame(write_io, batch_results)
@@ -396,7 +409,7 @@ module Hurui
     end
 
     def error_payload(message)
-      { status: :error, killing_test: nil, examples_run: 0, duration: 0.0, error_message: message }
+      Integration::MutationOutcome.new(status: :error, error_message: message)
     end
   end
 end

@@ -92,17 +92,22 @@ module Hurui
       end
 
       def resolve_cache_config(cache_opts)
-        file_opts = ConfigLoader.load(cache_opts[:config_file])
+        file_opts = cache_opts[:skip_config] ? {} : ConfigLoader.load(cache_opts[:config_file])
         root = file_opts[:root]
-        cache_dir = cache_opts[:cache_dir] || file_opts[:cache_dir] || Config::DEFAULTS[:cache_dir]
-        config = Config.new(root: root, cache_dir: cache_dir)
-        [config.cache_dir, config]
+        raw_cache = file_opts[:cache]
+        raise ConfigurationError, "Invalid cache section: expected a Hash, got #{raw_cache.class}" unless raw_cache.nil? || raw_cache.is_a?(Hash)
+
+        cache_section = raw_cache || {}
+        cache_dir = cache_opts[:cache_dir] || cache_section[:dir] || Config::SECTION_DEFAULTS[:cache][:dir]
+        config = Config.new(root: root, cache: { dir: cache_dir })
+        [config.cache.dir, config]
       end
 
       def build_common_parser(banner, cache_opts, &on_help)
         OptionParser.new do |opts|
           opts.banner = banner
           opts.on("-c", "--config FILE", "Path to YAML configuration file") { |val| cache_opts[:config_file] = val }
+          opts.on("--no-config", "Ignore .hurui.yml / config/hurui.yml") { cache_opts[:skip_config] = true }
           opts.on("--cache-dir DIR", "Cache directory path") { |val| cache_opts[:cache_dir] = val }
           opts.on("-h", "--help", "Show this help", &on_help)
         end
