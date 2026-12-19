@@ -196,7 +196,7 @@ module Hurui
     def effective_jobs
       return [@jobs, 1].max if @jobs
 
-      Platform.default_jobs
+      Support::Platform.default_jobs
     end
 
     # Returns the list of {OutputTarget} destinations configured for reporting.
@@ -235,7 +235,7 @@ module Hurui
     end
 
     def resolve_in_root(path)
-      PathUtils.resolve_in_root(path, root: @root)
+      Support::PathUtils.resolve_in_root(path, root: @root)
     end
 
     private

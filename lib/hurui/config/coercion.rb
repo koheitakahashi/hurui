@@ -155,7 +155,7 @@ module Hurui
       end
 
       def normalize_path(path)
-        PathUtils.normalize(path)
+        Support::PathUtils.normalize(path)
       end
 
       def match_single_target?(subject, expr)

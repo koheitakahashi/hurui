@@ -58,7 +58,7 @@ module Hurui
       def suggestion_for(result)
         return nil unless @config.reporting.suggest_tests? && (result.survived? || result.uncovered?)
 
-        Suggestion.for(result.mutation)
+        Mutator::Suggestion.for(result.mutation)
       end
 
       def colorize(text, *styles, enabled:)

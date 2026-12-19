@@ -91,7 +91,7 @@ module Hurui
         mod = resolve_target_module(compiled_method.namespace, compiled_method.singleton)
         return mod if mod
 
-        full_path = PathUtils.resolve_in_root(compiled_method.file_path, root: root)
+        full_path = Support::PathUtils.resolve_in_root(compiled_method.file_path, root: root)
         if File.exist?(full_path)
           begin
             require File.expand_path(full_path)
@@ -114,7 +114,7 @@ module Hurui
           rel_off = mut.offset - compiled_method.start_offset
           next if rel_off.negative? || (rel_off + mut.length) > orig_def.bytesize
 
-          mut_def = SourceSplice.apply(orig_def, rel_off, mut.length, mut.replacement)
+          mut_def = Source::Splice.apply(orig_def, rel_off, mut.length, mut.replacement)
           next unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
           fallbacks[mut_id] = DefFallback.new(

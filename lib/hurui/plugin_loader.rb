@@ -20,7 +20,7 @@ module Hurui
     def load_single!(entry, root: nil)
       raise ConfigurationError, "Invalid require entry '#{entry.inspect}': expected a non-empty String" unless entry.is_a?(String) && !entry.empty?
 
-      local_candidate = PathUtils.resolve_in_root(entry, root: root)
+      local_candidate = Support::PathUtils.resolve_in_root(entry, root: root)
       local_rb = local_candidate.end_with?(".rb") ? local_candidate : "#{local_candidate}.rb"
       if File.file?(local_candidate)
         Kernel.require(canonical_path(local_candidate))
