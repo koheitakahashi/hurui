@@ -29,51 +29,60 @@ RSpec.describe Hurui::Worker::Pool do
     iso
   end
 
-  it "recovers from worker crashes by splitting batches, retrying once, and marking persistent crashes as :error" do
-    mut_ok = build_mutation(1)
-    mut_crash = build_mutation(2)
-    mut_ok_two = build_mutation(3)
-    muts = [mut_ok, mut_crash, mut_ok_two]
+  it "recovers from worker crashes by splitting multi-item batches, retrying once, and marking persistent crashes as :error" do
+    Dir.mktmpdir do |dir|
+      runs_log = File.join(dir, "crash_runs.log")
+      muts = (1..4).map { |id| build_mutation(id) }
 
-    crashing_integration = Class.new(Hurui::Integration::Base) do
-      def example_durations = [0.001]
+      crashing_integration = Class.new(Hurui::Integration::Base) do
+        def initialize(runs_log)
+          super()
+          @runs_log = runs_log
+        end
 
-      def run_mutation(mutation, **)
-        exit!(99) if mutation.id == 2
-        Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
-      end
-    end.new
+        def example_durations = [0.001]
 
-    installation = Hurui::Schemata::Installation.new(
-      installed_ids: { 1 => true, 2 => true, 3 => true },
-      fallbacks: {}
-    )
-    cfg = Hurui::Config.new(jobs: 1)
-    pool = described_class.new(
-      config: cfg,
-      integration: crashing_integration,
-      installation: installation,
-      mutations_by_id: muts.to_h { |mut| [mut.id, mut] },
-      spec_files_by_source: { "lib/demo.rb" => ["spec/demo_spec.rb"] },
-      timeout_sec: 2.0,
-      isolation: noop_isolation
-    )
+        def run_mutation(mutation, **)
+          File.open(@runs_log, "a") { |file| file.puts(mutation.id) }
+          exit!(99) if mutation.id == 2
+          Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
+        end
+      end.new(runs_log)
 
-    results = pool.execute(muts)
-    by_id = results.to_h { |res| [res.mutation.id, res] }
-    expect(by_id[1].status).to eq(:killed)
-    expect(by_id[3].status).to eq(:killed)
-    expect(by_id[2].status).to eq(:error)
-    expect(by_id[2].error_message).to include("Worker crashed")
+      installation = Hurui::Schemata::Installation.new(
+        installed_ids: muts.to_h { |mut| [mut.id, true] },
+        fallbacks: {}
+      )
+      cfg = Hurui::Config.new(jobs: 1)
+      pool = described_class.new(
+        config: cfg,
+        integration: crashing_integration,
+        installation: installation,
+        mutations_by_id: muts.to_h { |mut| [mut.id, mut] },
+        spec_files_by_source: { "lib/demo.rb" => ["spec/demo_spec.rb"] },
+        timeout_sec: 2.0,
+        isolation: noop_isolation
+      )
+
+      results = pool.execute(muts)
+      by_id = results.to_h { |res| [res.mutation.id, res] }
+      expect(by_id[1].status).to eq(:killed)
+      expect(by_id[3].status).to eq(:killed)
+      expect(by_id[4].status).to eq(:killed)
+      expect(by_id[2].status).to eq(:error)
+      expect(by_id[2].error_message).to include("Worker crashed")
+
+      recorded_ids = File.readlines(runs_log, chomp: true).map(&:to_i)
+      expect(recorded_ids.count(1)).to eq(2)
+      expect(recorded_ids.count(2)).to eq(3)
+    end
   end
 
-  it "respawns and retries workers on :transient_error, succeeding on retry or reporting :error after exhaustion" do
+  it "respawns and retries workers on :transient_error across multi-item batches, requeuing remaining batch items" do
     Dir.mktmpdir do |dir|
       marker_one = File.join(dir, "attempt_1")
       marker_two = File.join(dir, "attempt_2")
-      mut_flaky = build_mutation(1)
-      mut_always_transient = build_mutation(2)
-      muts = [mut_flaky, mut_always_transient]
+      muts = (1..4).map { |id| build_mutation(id) }
 
       transient_integration = Class.new(Hurui::Integration::Base) do
         def initialize(marker_one, marker_two)
@@ -85,22 +94,28 @@ RSpec.describe Hurui::Worker::Pool do
         def example_durations = [0.001]
 
         def run_mutation(mutation, **)
-          if mutation.id == 1
+          case mutation.id
+          when 1
             if File.exist?(@marker_one)
               Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
             else
               File.write(@marker_one, "1")
               Hurui::Integration::MutationOutcome.new(status: :transient_error, error_message: "SQLite3::BusyException: locked", duration: 0.001)
             end
-          else
+          when 2
             prev_log = File.exist?(@marker_two) ? File.read(@marker_two) : ""
             File.write(@marker_two, "#{prev_log}x")
             Hurui::Integration::MutationOutcome.new(status: :transient_error, error_message: "ActiveRecord::Deadlocked: deadlock", duration: 0.001)
+          else
+            Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
           end
         end
       end.new(marker_one, marker_two)
 
-      installation = Hurui::Schemata::Installation.new(installed_ids: { 1 => true, 2 => true }, fallbacks: {})
+      installation = Hurui::Schemata::Installation.new(
+        installed_ids: muts.to_h { |mut| [mut.id, true] },
+        fallbacks: {}
+      )
       pool = described_class.new(
         config: Hurui::Config.new(jobs: 1),
         integration: transient_integration,
@@ -116,6 +131,8 @@ RSpec.describe Hurui::Worker::Pool do
       expect(by_id[1].status).to eq(:killed)
       expect(by_id[2].status).to eq(:error)
       expect(by_id[2].error_message).to include("ActiveRecord::Deadlocked")
+      expect(by_id[3].status).to eq(:killed)
+      expect(by_id[4].status).to eq(:killed)
       expect(File.read(marker_two)).to eq("xx")
     end
   end

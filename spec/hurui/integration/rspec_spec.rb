@@ -180,7 +180,6 @@ RSpec.describe Hurui::Integration::Rspec do
         File.write(File.join(dir, "lib/slow_job.rb"), <<~RUBY)
           class SlowJob
             def work(val)
-              sleep(0.2)
               val + 1
             end
           end
@@ -190,20 +189,37 @@ RSpec.describe Hurui::Integration::Rspec do
           require "spec_helper"
           require "slow_job"
           RSpec.describe SlowJob do
-            it "works slowly" do
+            it "works slowly during worker mutation execution" do
+              if $__hurui_m && $__hurui_m != 0
+                pid_file = ENV.fetch("HURUI_WORKER_PID_FILE")
+                tmp_path = "\#{pid_file}.\#{Process.pid}.tmp"
+                File.write(tmp_path, Process.pid.to_s)
+                File.rename(tmp_path, pid_file)
+                sleep(5)
+              end
               expect(described_class.new.work(1)).to eq(2)
             end
           end
         RUBY
 
-        Open3.popen3(RbConfig.ruby, exe, "run", "lib/slow_job.rb", "-j", "2", "--no-progress", chdir: dir) do |stdin, stdout, stderr, wait_thr|
+        worker_pid_file = File.join(dir, "worker.pid")
+        env = { "HURUI_WORKER_PID_FILE" => worker_pid_file }
+
+        Open3.popen3(env, RbConfig.ruby, exe, "run", "lib/slow_job.rb", "-j", "2", "--no-progress", chdir: dir) do |stdin, stdout, stderr, wait_thr|
           stdin.close
-          sleep(0.5)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10.0
+          sleep(0.05) until File.exist?(worker_pid_file) || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          expect(File.exist?(worker_pid_file)).to be(true), "worker did not start within 10s"
+          worker_pid = Integer(File.read(worker_pid_file).strip)
+
           Process.kill("INT", wait_thr.pid)
           status = wait_thr.value
           stdout.read
           stderr.read
+
           expect(status.exitstatus).to eq(130)
+          expect { Process.kill(0, worker_pid) }.to raise_error(Errno::ESRCH)
         end
       end
     end

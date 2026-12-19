@@ -259,6 +259,24 @@ RSpec.describe Hurui::Config do
       expect(cfg.targets).to eq(["Foo#a", "Bar#b"])
       expect(cfg.reporting.color?(io: nil)).to be(false)
       expect(described_class.new(reporting: { color: true }).reporting.color?(io: nil)).to be(true)
+
+      fake_tty = Object.new
+      fake_tty.define_singleton_method(:tty?) { true }
+      prev_no_color = ENV.fetch("NO_COLOR", nil)
+      begin
+        ENV.delete("NO_COLOR")
+        expect(described_class.new.reporting.color?(io: fake_tty)).to be(true)
+
+        ENV["NO_COLOR"] = ""
+        expect(described_class.new.reporting.color?(io: fake_tty)).to be(true)
+
+        ENV["NO_COLOR"] = "1"
+        expect(described_class.new.reporting.color?(io: fake_tty)).to be(false)
+        expect(described_class.new(reporting: { color: true }).reporting.color?(io: fake_tty)).to be(true)
+        expect(described_class.new(reporting: { color: false }).reporting.color?(io: fake_tty)).to be(false)
+      ensure
+        prev_no_color.nil? ? ENV.delete("NO_COLOR") : ENV["NO_COLOR"] = prev_no_color
+      end
     end
   end
 

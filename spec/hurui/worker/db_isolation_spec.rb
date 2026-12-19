@@ -491,7 +491,14 @@ RSpec.describe Hurui::Worker::DbIsolation do
               end
             end
 
-            it "creates paid orders for positive amounts and rejects non-positive" do
+            it "creates paid orders for positive amounts, sees the cloned seed row, and uses an isolated worker DB" do
+              if $__hurui_m && $__hurui_m != 0
+                File.open(ENV.fetch("HURUI_DB_LOG"), "a") do |file|
+                  file.puts(ActiveRecord::Base.connection_db_config.database)
+                end
+              end
+
+              expect(described_class.where(status: "seed").count).to eq(1)
               expect(described_class.create_paid!(0)).to be_nil
               expect(described_class.create_paid!(-10)).to be_nil
               order = described_class.create_paid!(600)
@@ -504,7 +511,9 @@ RSpec.describe Hurui::Worker::DbIsolation do
           end
         RUBY
 
+        db_log = File.join(dir, "worker_dbs.log")
         out, err, status = Open3.capture3(
+          { "HURUI_DB_LOG" => db_log },
           RbConfig.ruby, exe, "run", "lib/order_record.rb",
           "-j", "2", "--sqlite-tmp-dir", sqlite_tmp, "--format", "json", "--no-progress",
           chdir: dir
@@ -516,6 +525,11 @@ RSpec.describe Hurui::Worker::DbIsolation do
         expect(data.dig("summary", "errors")).to eq(0)
         expect(data.dig("summary", "timeouts")).to eq(0)
         expect(data.dig("summary", "killed")).to be >= 8
+        expect(Dir.exist?(sqlite_tmp)).to be(true)
+
+        used_dbs = File.readlines(db_log, chomp: true).uniq
+        expect(used_dbs.length).to eq(2)
+        expect(used_dbs).to all(start_with(File.expand_path(sqlite_tmp)))
         expect(Dir.glob(File.join(sqlite_tmp, "*.sqlite3*"))).to be_empty
       end
     end
