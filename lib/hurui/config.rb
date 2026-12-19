@@ -301,7 +301,7 @@ module Hurui
       @require = freeze_string_list(merged[:require])
       @target_files = freeze_string_list(merged[:target_files])
       @exclude = freeze_string_list(merged[:exclude])
-      @git_exclude = merged[:git_exclude] ? Array(merged[:git_exclude]).map { |val| val.to_s.freeze }.freeze : nil
+      @git_exclude = merged[:git_exclude] ? Array(merged[:git_exclude]).map { |val| val.to_s.freeze }.reject(&:empty?).freeze : nil
       @spec_files = freeze_string_list(merged[:spec_files])
       @spec_mappings = normalize_mappings(merged[:spec_mappings])
       @spec_pattern = merged[:spec_pattern]&.to_s&.freeze

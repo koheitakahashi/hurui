@@ -124,6 +124,7 @@ module Hurui
         config.skip_sites.sort.join(","),
         config.skip_heredoc_literals?.to_s,
         config.skip_uncovered?.to_s,
+        config.baseline?.to_s,
         config.probe_first?.to_s,
         Mutator::Operators.custom_operator_entries.keys.sort.join(","),
         preload_digest

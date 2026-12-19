@@ -8,6 +8,8 @@ module Hurui
     #
     # @api private
     class CacheCommand
+      LEADING_VALUE_FLAGS = %w[-c --config --cache-dir].freeze
+
       def initialize(argv, stdout:, stderr:)
         @argv = argv
         @stdout = stdout
@@ -15,7 +17,7 @@ module Hurui
       end
 
       def run
-        sub = @argv.shift
+        sub = extract_subcommand!
         if sub.nil? || %w[-h --help].include?(sub)
           @stdout.puts "Usage: hurui cache <clear|prune> [--cache-dir DIR] [-c FILE]"
           return sub ? 0 : 2
@@ -31,6 +33,21 @@ module Hurui
       end
 
       private
+
+      def extract_subcommand!
+        idx = 0
+        while idx < @argv.length
+          arg = @argv[idx]
+          if LEADING_VALUE_FLAGS.include?(arg)
+            idx += 2
+          elsif arg.start_with?("--config=", "--cache-dir=")
+            idx += 1
+          else
+            return @argv.delete_at(idx)
+          end
+        end
+        nil
+      end
 
       def run_clear
         cache_opts = {}

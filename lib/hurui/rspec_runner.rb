@@ -49,7 +49,7 @@ module Hurui
 
     def load_specs(spec_files)
       ENV["DISABLE_BOOTSNAP_COMPILE_CACHE"] ||= "1"
-      @coverage.start!
+      @coverage.start! if @config.baseline?
 
       %w[lib spec].each do |dir|
         abs = File.expand_path(resolve_path(dir))

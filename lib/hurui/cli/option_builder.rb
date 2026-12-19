@@ -68,7 +68,9 @@ module Hurui
       def register_targeting_options(opts)
         hash = @state.opts_hash
         opts.on("--since REF", "Mutate only lines changed since Git REF (e.g. origin/main)") { |val| hash[:since] = val }
-        opts.on("--git-exclude PREFIXES", Array, "Path prefixes excluded during --since Git diff (comma-separated)") { |val| hash[:git_exclude] = val }
+        opts.on("--git-exclude PREFIXES", Array, "Path prefixes excluded during --since Git diff (comma-separated; repeatable)") do |val|
+          (hash[:git_exclude] ||= []).concat(val)
+        end
         opts.on("--exclude PATTERNS", Array, "Exclude target file globs (comma-separated; repeatable)") { |val| @state.exclude_patterns.concat(val) }
         opts.on("--target EXPR", "Filter subjects (Foo#bar, Foo., Foo*, source:glob; repeatable)") { |val| @state.targets << val }
         opts.on("--spec FILES", Array, "Explicit RSpec files (comma-separated; repeatable)") { |val| @state.spec_files.concat(val) }
