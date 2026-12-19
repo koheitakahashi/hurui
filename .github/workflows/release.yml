@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify test suite, lint, and RBS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.4"
+
+      - name: Install dependencies
+        run: bundle install
+
+      - name: Run RSpec
+        run: bundle exec rspec
+
+      - name: Run RuboCop
+        run: bundle exec rubocop
+
+      - name: Validate RBS signatures
+        run: bundle exec rbs -I sig validate
+
+  publish:
+    name: Build, publish gem, and create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: verify
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.4"
+
+      - name: Verify release tag and build gem
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          GEM_VERSION="$(ruby -Ilib -rhurui/version -e 'print Hurui::VERSION')"
+          if [ "v${GEM_VERSION}" != "${RELEASE_TAG}" ]; then
+            echo "Tag ${RELEASE_TAG} does not match Hurui::VERSION (v${GEM_VERSION})." >&2
+            exit 1
+          fi
+          gem build hurui.gemspec
+
+      - name: Configure RubyGems Trusted Publishing credentials
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+
+      - name: Push gem to RubyGems
+        run: |
+          shopt -s nullglob
+          gems=(hurui-*.gem)
+          if [ "${#gems[@]}" -ne 1 ]; then
+            echo "Expected exactly one hurui-*.gem file, found ${#gems[@]}." >&2
+            exit 1
+          fi
+          gem push "${gems[0]}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping."
+          else
+            VERSION="${RELEASE_TAG#v}"
+            awk -v ver="${VERSION}" '
+              index($0, "## [" ver "]") == 1 { found=1; next }
+              found && (/^## \[/ || /^\[.*\]: /) { exit }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
+            if [ -s release_notes.md ]; then
+              gh release create "${RELEASE_TAG}" hurui-*.gem \
+                --repo "${REPO}" \
+                --title "${RELEASE_TAG}" \
+                --notes-file release_notes.md
+            else
+              gh release create "${RELEASE_TAG}" hurui-*.gem \
+                --repo "${REPO}" \
+                --title "${RELEASE_TAG}" \
+                --generate-notes
+            fi
+          fi
