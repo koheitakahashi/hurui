@@ -318,10 +318,11 @@ RSpec.describe "Hurui::Source::SubjectExtractor and Hurui::Mutator" do
           non_zero_f = ratio + 1.5
           label = "hello"
           sym = :tag
+          pattern = /\\A[a-z]+\\z/
           incl = (1..3)
           excl = (1...3)
           arr = [zero_i, one_i, big_i, non_zero_f]
-          hash = { label: label, sym: sym, incl: incl, excl: excl, arr: arr }
+          hash = { label: label, sym: sym, pattern: pattern, incl: incl, excl: excl, arr: arr }
           [true, false, hash]
         end
 
@@ -371,6 +372,38 @@ RSpec.describe "Hurui::Source::SubjectExtractor and Hurui::Mutator" do
       mutated_src = mutation.apply_to(all_ops_src)
       expect(Prism.parse_success?(mutated_src)).to be(true),
                                                    "Invalid syntax for #{mutation.operator} in #{mutation.subject_name} at line #{mutation.line}: #{mutation.replacement.inspect}"
+    end
+  end
+
+  it "generates single-entry collection deletions, argument_removal, query chain_removal, round/upcase swaps, and regexp_anchor_removal" do
+    src = <<~RUBY
+      class DetectionPowerFixture
+        def check(rel, val, code, &blk)
+          valid = code.match?(/\\A[A-Z]+\\z/)
+          ordered = rel.where(active: true).order(:id)
+          summary = { valid: valid, total: val.round, label: code.upcase, items: [1, 2] }
+          notify(ordered, summary, retry_count: 3, &blk)
+          forward(ordered, &blk)
+        end
+      end
+    RUBY
+
+    index = Hurui::Source::Index.new(src)
+    subj = Hurui::Source::SubjectExtractor.extract("lib/detection.rb", src, source_index: index).first
+    muts = Hurui::Mutator.generate(subj, src, source_index: index, id_counter: [0])
+
+    expect(muts.select { |mut| mut.operator == :regexp_anchor_removal }.map(&:replacement)).to include('[A-Z]+\z', '\A[A-Z]+')
+    expect(muts.select { |mut| mut.operator == :chain_removal }.map(&:replacement)).to include("rel", "rel.where(active: true)", "val")
+    expect(muts.select { |mut| mut.operator == :method_swap }.map(&:replacement)).to include("floor", "ceil", "downcase")
+    hash_repls = muts.select { |mut| mut.operator == :hash_literal }.map(&:replacement)
+    expect(hash_repls).to include("{}")
+    expect(hash_repls.any? { |repl| repl.include?("valid: valid") && !repl.include?("label: code.upcase") }).to be(true)
+    expect(muts.select { |mut| mut.operator == :array_literal }.map(&:replacement)).to include("[]", "[2]", "[1]")
+    expect(muts.select { |mut| mut.operator == :argument_removal }.map(&:replacement)).to include("ordered, summary", "summary, retry_count: 3")
+    expect(muts.select { |mut| mut.operator == :argument_removal && mut.line == 7 }).to be_empty
+
+    muts.each do |mutation|
+      expect(Prism.parse_success?(mutation.apply_to(src))).to be(true), "Invalid syntax for #{mutation.operator}: #{mutation.replacement.inspect}"
     end
   end
 

@@ -39,10 +39,12 @@ module Hurui
                          "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
         OperatorSpec.new(:range_operator, "Swap inclusive (..) <-> exclusive (...) range operators", true, true,
                          "Add a boundary test verifying whether the upper endpoint of this range is included."),
-        OperatorSpec.new(:array_literal, "Replace non-empty array literal with []", true, false,
+        OperatorSpec.new(:array_literal, "Replace non-empty array literal with [] or drop individual elements", true, false,
                          "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
-        OperatorSpec.new(:hash_literal, "Replace non-empty hash literal with {}", true, false,
+        OperatorSpec.new(:hash_literal, "Replace non-empty hash literal with {} or drop individual entries", true, false,
                          "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:regexp_anchor_removal, "Strip start/end anchors (\\A, \\z, \\Z, ^, $) from regular expression literals", true, true,
+                         "Add a test with a prefix/suffix mismatch to verify the regular expression anchor at %<location>s."),
         OperatorSpec.new(:return_value_nil, "Replace `return expr` with `return nil`", true, false,
                          "Assert the concrete return value of %<subject>s on this code path."),
         OperatorSpec.new(:return_removal, "Replace `return expr` with bare `expr`", true, false,
@@ -73,8 +75,10 @@ module Hurui
                          "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
         OperatorSpec.new(:bang_method, "Swap mutating bang methods (sort!, uniq!, etc.) to non-bang equivalents", true, true,
                          "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
-        OperatorSpec.new(:chain_removal, "Remove chained transformations (compact, uniq, strip, downcase, to_i, etc.)", true, false,
-                         "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
+        OperatorSpec.new(:chain_removal, "Remove chained transformations (compact, uniq, strip, round, order, where, limit, etc.)", true, false,
+                         "Add a test with input data where removing or swapping this collection/string/query transformation changes the output."),
+        OperatorSpec.new(:argument_removal, "Remove an individual positional or keyword argument from a method call", false, false,
+                         "Add a test verifying that the removed argument at %<location>s changes the method call's behavior."),
         OperatorSpec.new(:call_to_nil, "Replace receiver method call with nil", false, false,
                          "Assert the return value or side effect of this method call.")
       ].freeze
@@ -123,12 +127,21 @@ module Hurui
         detect: "reject",
         find: "reject",
         present?: "blank?",
-        blank?: "present?"
+        blank?: "present?",
+        round: %w[floor ceil],
+        floor: "ceil",
+        ceil: "floor",
+        upcase: "downcase",
+        downcase: "upcase"
       }.freeze
 
       CHAIN_REMOVALS = %i[
-        compact uniq strip lstrip rstrip downcase upcase reverse sort flatten
+        compact uniq strip lstrip rstrip downcase upcase reverse sort flatten round distinct
         to_i to_f to_s to_a
+      ].freeze
+
+      QUERY_CHAIN_REMOVALS = %i[
+        order reorder where limit offset
       ].freeze
 
       BANG_METHODS = %i[
