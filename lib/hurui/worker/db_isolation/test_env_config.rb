@@ -153,17 +153,20 @@ module Hurui
           )
         end
 
-        def missing_worker_databases(kind, slot_configs)
+        def missing_worker_databases(kind, slot_configs, base_database:, root: nil)
           dbs = slot_configs.sort.map { |_, cfg| cfg[:database].to_s }.reject(&:empty?)
           return [] if dbs.length <= 1
 
+          base_db = base_database.to_s
+          return [] if base_db.empty?
+
           case kind
           when :sqlite
-            missing_sqlite_databases(dbs)
+            missing_sqlite_databases(dbs, base_database: base_db, root: root)
           when :postgresql
-            missing_sql_databases(dbs, "SELECT datname FROM pg_database WHERE datname IN (%<list>s)")
+            missing_sql_databases(dbs, "SELECT datname FROM pg_database WHERE datname IN (%<list>s)", base_database: base_db)
           when :mysql
-            missing_sql_databases(dbs, "SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME IN (%<list>s)")
+            missing_sql_databases(dbs, "SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME IN (%<list>s)", base_database: base_db)
           else
             []
           end
@@ -171,24 +174,27 @@ module Hurui
           []
         end
 
-        def missing_sqlite_databases(dbs)
-          return [] if dbs.any? { |path| path == ":memory:" }
-          return [] unless File.exist?(dbs.first)
+        def missing_sqlite_databases(dbs, base_database:, root: nil)
+          return [] if base_database == ":memory:" || dbs.any? { |path| path == ":memory:" }
 
-          dbs[1..].reject { |path| File.exist?(path) }
+          resolved_base = Adapters::Sqlite.resolve_path(base_database, root: root)
+          return [] unless resolved_base && File.exist?(resolved_base)
+
+          dbs.reject { |path| File.exist?(path) }
         end
 
-        def missing_sql_databases(dbs, query_template)
+        def missing_sql_databases(dbs, query_template, base_database:)
           return [] unless defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.respond_to?(:connection)
 
           conn = ::ActiveRecord::Base.connection
           return [] unless conn.respond_to?(:select_values) && conn.respond_to?(:quote)
 
-          quoted_list = dbs.uniq.map { |name| conn.quote(name) }.join(", ")
+          candidates = (dbs + [base_database]).uniq.reject(&:empty?)
+          quoted_list = candidates.map { |name| conn.quote(name) }.join(", ")
           existing = conn.select_values(format(query_template, list: quoted_list)).to_h { |name| [name.to_s, true] }
-          return [] unless existing[dbs.first]
+          return [] unless existing[base_database]
 
-          dbs[1..].reject { |name| existing[name] }
+          dbs.reject { |name| existing[name] }
         end
       end
     end

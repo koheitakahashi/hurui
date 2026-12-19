@@ -16,6 +16,7 @@ module Hurui
 
             slot_configs = {}
             cloned = []
+            completed = false
             DbIsolation.before_fork(logger: logger)
 
             begin
@@ -24,19 +25,17 @@ module Hurui
 
               worker_count.times do |slot|
                 clone_db = DbIsolation.truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 63)
+                cloned << clone_db
                 conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}"))
                 conn.execute(%(CREATE DATABASE "#{ident(clone_db)}" WITH TEMPLATE "#{ident(source_db)}"))
-                cloned << clone_db
                 slot_configs[slot] = cfg.merge(database: clone_db)
               end
+              completed = true
             rescue StandardError => error
               logger&.warn("PostgreSQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
-              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger)
               return nil
-            rescue Exception # rubocop:disable Lint/RescueException
-              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger)
-              raise
             ensure
+              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger) unless completed
               DbIsolation.before_fork(logger: logger)
               begin
                 ::ActiveRecord::Base.establish_connection(cfg)
@@ -103,7 +102,10 @@ module Hurui
 
           def maintenance_db_config(cfg, db)
             maint_cfg = cfg.merge(database: db, schema_search_path: nil)
-            maint_cfg[:variables] = maint_cfg[:variables].merge("statement_timeout" => 0, "lock_timeout" => 0) if maint_cfg[:variables].is_a?(Hash)
+            if maint_cfg[:variables].is_a?(Hash)
+              cleaned = maint_cfg[:variables].reject { |key, _| %w[statement_timeout lock_timeout].include?(key.to_s.downcase) }
+              maint_cfg[:variables] = cleaned.merge("statement_timeout" => 0, "lock_timeout" => 0)
+            end
             maint_cfg
           end
 

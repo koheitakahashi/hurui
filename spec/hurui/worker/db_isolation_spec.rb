@@ -161,10 +161,34 @@ RSpec.describe Hurui::Worker::DbIsolation do
     fake_ar.const_set(:Base, fake_base)
     stub_const("ActiveRecord", fake_ar)
 
+    expect(described_class).not_to receive(:run_with_pool_parallelism)
     plan = Hurui::Worker::DbIsolation::Adapters::Mysql.prepare({ adapter: "mysql2", database: "app_test" }, 2, "deadbeef")
     expect(plan).to be_nil
     expect(executed.any? { |sql| sql.start_with?("CREATE DATABASE `app_test_h_deadbeef_w0`") }).to be(true)
     expect(executed.count { |sql| sql == "DROP DATABASE IF EXISTS `app_test_h_deadbeef_w0`" }).to eq(2)
+  end
+
+  it "removes partially copied SQLite worker files and empty temp directories on mid-copy Interrupt" do
+    Dir.mktmpdir do |dir|
+      src_db = File.join(dir, "test.sqlite3")
+      File.binwrite(src_db, "SQLite format 3\0test")
+
+      created_dirs = []
+      allow(Dir).to receive(:mktmpdir).with("hurui_db_").and_wrap_original do |orig, *args|
+        orig.call(*args).tap { |tmp| created_dirs << tmp }
+      end
+      allow(Hurui::Worker::DbIsolation::Adapters::Sqlite).to receive(:fast_copy_file) do |_src, dst|
+        File.binwrite(dst, "partial")
+        raise Interrupt, "ctrl-c"
+      end
+
+      expect do
+        Hurui::Worker::DbIsolation::Adapters::Sqlite.prepare({ adapter: "sqlite3", database: src_db }, 2, "abcd1234")
+      end.to raise_error(Interrupt)
+
+      expect(created_dirs.length).to eq(1)
+      expect(Dir.exist?(created_dirs.first)).to be(false)
+    end
   end
 
   it "warns when multiple distinct ActiveRecord databases are configured" do
@@ -312,12 +336,14 @@ RSpec.describe Hurui::Worker::DbIsolation do
       )
       stub_const("ActiveRecord", fake_ar)
 
-      base_cfg = { adapter: "postgresql", database: "app_test", variables: { "statement_timeout" => 50 } }
+      base_cfg = { adapter: "postgresql", database: "app_test", variables: { statement_timeout: 50, lock_timeout: 100, application_name: "app" } }
       plan = described_class.prepare(base_cfg, 1, "abcd1234")
       expect(plan).not_to be_nil
       maint_cfg = established.find { |cfg| cfg[:database] == "postgres" }
-      expect(maint_cfg[:variables]).to include("statement_timeout" => 0, "lock_timeout" => 0)
-      expect(base_cfg[:variables]).to eq({ "statement_timeout" => 50 })
+      expect(maint_cfg[:variables]).to eq({ application_name: "app", "statement_timeout" => 0, "lock_timeout" => 0 })
+      expect(maint_cfg[:variables]).not_to have_key(:statement_timeout)
+      expect(maint_cfg[:variables]).not_to have_key(:lock_timeout)
+      expect(base_cfg[:variables]).to eq({ statement_timeout: 50, lock_timeout: 100, application_name: "app" })
       expect(executed).to include("SET statement_timeout = 0", "SET lock_timeout = 0")
 
       int_executed = []
@@ -589,6 +615,12 @@ RSpec.describe Hurui::Worker::DbIsolation do
                                           shard: :default
                                         }
                                       ])
+
+      stub_const("LegacyApplicationRecord", Class.new)
+      legacy_pool_cfg = Struct.new(:connection_class).new(LegacyApplicationRecord)
+      expect(described_class.pool_owner_name(legacy_pool_cfg)).to eq("LegacyApplicationRecord")
+      string_pool_cfg = Struct.new(:connection_class).new("PrimaryRecord")
+      expect(described_class.pool_owner_name(string_pool_cfg)).to eq("PrimaryRecord")
     end
 
     it "orchestrates prepare_workers, before_fork, after_fork, and legacy connection_config fallback" do
@@ -856,6 +888,41 @@ RSpec.describe Hurui::Worker::DbIsolation do
         expect(plan.sqlite_files.length).to eq(2)
         described_class.cleanup(plan)
       end
+    end
+
+    it "detects missing slot 0 worker databases when base_database exists for both SQL and SQLite" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "db"))
+        base_db = File.join(dir, "db", "test.sqlite3")
+        File.binwrite(base_db, "SQLite format 3\0test")
+        slot_zero = File.join(dir, "db", "test_1.sqlite3")
+        slot_one = File.join(dir, "db", "test_2.sqlite3")
+        File.binwrite(slot_one, "SQLite format 3\0slot1")
+
+        sqlite_missing = described_class::TestEnvConfig.missing_worker_databases(
+          :sqlite,
+          { 0 => { database: slot_zero }, 1 => { database: slot_one } },
+          base_database: "db/test.sqlite3",
+          root: dir
+        )
+        expect(sqlite_missing).to eq([slot_zero])
+      end
+
+      fake_conn = Object.new
+      fake_conn.define_singleton_method(:quote) { |val| "'#{val}'" }
+      fake_conn.define_singleton_method(:select_values) { |_sql| %w[app_test app_test_2] }
+      fake_base = Module.new
+      fake_base.define_singleton_method(:connection) { fake_conn }
+      fake_ar = Module.new
+      fake_ar.const_set(:Base, fake_base)
+      stub_const("ActiveRecord", fake_ar)
+
+      pg_missing = described_class::TestEnvConfig.missing_worker_databases(
+        :postgresql,
+        { 0 => { database: "app_test_1" }, 1 => { database: "app_test_2" } },
+        base_database: "app_test"
+      )
+      expect(pg_missing).to eq(["app_test_1"])
     end
   end
 end

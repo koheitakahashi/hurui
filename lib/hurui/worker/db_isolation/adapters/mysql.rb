@@ -21,6 +21,7 @@ module Hurui
 
             slot_configs = {}
             cloned = []
+            completed = false
 
             begin
               conn = ::ActiveRecord::Base.connection
@@ -32,13 +33,12 @@ module Hurui
                 clone_single_db(conn, src_q, clone_db, snapshot, cloned)
                 slot_configs[slot] = cfg.merge(database: clone_db)
               end
+              completed = true
             rescue StandardError => error
               logger&.warn("MySQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
-              cleanup_partial(cfg, cloned, logger: logger)
               return nil
-            rescue Exception # rubocop:disable Lint/RescueException
-              cleanup_partial(cfg, cloned, logger: logger)
-              raise
+            ensure
+              cleanup_partial(cfg, cloned, logger: logger) unless completed
             end
 
             WorkerPlan.new(
@@ -58,14 +58,19 @@ module Hurui
               adapter_kind: :mysql, base_config: cfg, slot_configs: {},
               cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
             )
-            cleanup(partial, logger: logger)
+            cleanup(partial, logger: logger, parallel: false)
           end
 
-          def cleanup(plan, logger: nil)
+          def cleanup(plan, logger: nil, parallel: true)
             return if plan.cloned_databases.empty?
 
-            DbIsolation.run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
-              conn.execute("DROP DATABASE IF EXISTS #{ident(clone_db)}")
+            if parallel
+              DbIsolation.run_with_pool_parallelism(plan.cloned_databases) do |conn, clone_db|
+                conn.execute("DROP DATABASE IF EXISTS #{ident(clone_db)}")
+              end
+            else
+              conn = ::ActiveRecord::Base.connection
+              plan.cloned_databases.each { |clone_db| conn.execute("DROP DATABASE IF EXISTS #{ident(clone_db)}") }
             end
           rescue StandardError => error
             logger&.warn("Failed to drop MySQL worker DBs: #{error.message}")
@@ -166,9 +171,9 @@ module Hurui
 
           def clone_single_db(conn, src_q, clone_db, snapshot, cloned)
             clone_q = ident(clone_db)
+            cloned << clone_db
             conn.execute("DROP DATABASE IF EXISTS #{clone_q}")
             conn.execute("CREATE DATABASE #{clone_q} #{snapshot.charset_clause}")
-            cloned << clone_db
 
             conn.execute("SET FOREIGN_KEY_CHECKS = 0")
             conn.execute("USE #{clone_q}")

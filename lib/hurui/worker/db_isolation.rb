@@ -72,7 +72,7 @@ module Hurui
 
         if database_yml_uses_test_env_number?(root: root)
           test_env_plan = build_test_env_plan(kind, cfg, worker_count, root: root)
-          missing = TestEnvConfig.missing_worker_databases(kind, test_env_plan.slot_configs)
+          missing = TestEnvConfig.missing_worker_databases(kind, test_env_plan.slot_configs, base_database: cfg[:database], root: root)
           return test_env_plan if missing.empty?
 
           if copy_worker_databases
@@ -178,7 +178,8 @@ module Hurui
         if pool_config.respond_to?(:connection_descriptor) && pool_config.connection_descriptor
           pool_config.connection_descriptor.name
         elsif pool_config.respond_to?(:connection_class)
-          pool_config.connection_class
+          owner = pool_config.connection_class
+          owner.is_a?(Module) ? owner.name : owner
         end
       end
 
