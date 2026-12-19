@@ -58,7 +58,7 @@ Measured on **Apple M4 Pro** (Ruby 3.4.13, `-j 4`, median of 3 runs via `bundle 
 | **Engine** | **Mutant Schemata + Zygote Pool** | Fork per mutation | Redefine / reload | Preload + Fork per mutation |
 | **DB Isolation** | **SQLite, PostgreSQL, MySQL** | External | External | External |
 | **Sorbet (`sig`, `T.*`)** | **First-class** | Limited | Limited | Partial |
-| **Frameworks** | RSpec / `rspec-rails` | RSpec, Minitest | RSpec, Minitest | RSpec, Minitest |
+| **Frameworks** | RSpec | RSpec, Minitest | RSpec, Minitest | RSpec, Minitest |
 
 ## Usage
 
