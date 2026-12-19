@@ -248,6 +248,119 @@ RSpec.describe Hurui::Worker::Pool do
     expect(killed_pids).to eq([99_999])
   end
 
+  it "pins poisoned-worker retries to the freshly respawned worker slot so dirty siblings cannot hijack retries" do
+    pool = described_class.new(
+      config: Hurui::Config.new(jobs: 2),
+      integration: Hurui::Integration::Base.new,
+      installation: Hurui::Schemata::Installation.new(installed_ids: {}, fallbacks: {}),
+      mutations_by_id: {},
+      spec_files_by_source: {},
+      timeout_sec: 1.0,
+      isolation: noop_isolation
+    )
+
+    queue = [
+      described_class::QueueItem.new(mut_id: 10, retries: 0, isolated: true, pinned_slot: 1, respawn_after: false),
+      described_class::QueueItem.new(mut_id: 11, retries: 1, isolated: false, pinned_slot: nil, respawn_after: false)
+    ]
+    slot_zero_batch = pool.send(:dequeue_batch, queue, 4, 2, 0)
+    expect(slot_zero_batch.map(&:mut_id)).to eq([11])
+    expect(queue.map(&:mut_id)).to eq([10])
+
+    slot_one_batch = pool.send(:dequeue_batch, queue, 4, 2, 1)
+    expect(slot_one_batch.map(&:mut_id)).to eq([10])
+    expect(queue).to be_empty
+  end
+
+  it "retries on a respawned worker when dispatch hits Errno::EPIPE on -j 1 and marks persistent EPIPE as :error" do
+    muts = [build_mutation(1), build_mutation(2)]
+    ok_integration = Class.new(Hurui::Integration::Base) do
+      def example_durations = [0.001]
+
+      def run_mutation(_mutation, **)
+        Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
+      end
+    end.new
+
+    installation = Hurui::Schemata::Installation.new(
+      installed_ids: muts.to_h { |mut| [mut.id, true] },
+      fallbacks: {}
+    )
+    pool = described_class.new(
+      config: Hurui::Config.new(jobs: 1),
+      integration: ok_integration,
+      installation: installation,
+      mutations_by_id: muts.to_h { |mut| [mut.id, mut] },
+      spec_files_by_source: { "lib/demo.rb" => ["spec/demo_spec.rb"] },
+      timeout_sec: 2.0,
+      isolation: noop_isolation
+    )
+
+    parent_pid = Process.pid
+    write_attempts = 0
+    allow(Hurui::Worker::IPC).to receive(:write_frame).and_wrap_original do |orig, io, payload|
+      if Process.pid == parent_pid
+        write_attempts += 1
+        raise Errno::EPIPE, "broken pipe" if write_attempts == 1
+      end
+
+      orig.call(io, payload)
+    end
+
+    results = pool.execute(muts)
+    expect(results.map { |res| [res.mutation.id, res.status] }).to eq([[1, :killed], [2, :killed]])
+    expect(write_attempts).to be >= 3
+
+    persistent_pool = described_class.new(
+      config: Hurui::Config.new(jobs: 1),
+      integration: ok_integration,
+      installation: installation,
+      mutations_by_id: { 1 => muts.first },
+      spec_files_by_source: { "lib/demo.rb" => ["spec/demo_spec.rb"] },
+      timeout_sec: 2.0,
+      isolation: noop_isolation
+    )
+
+    allow(Hurui::Worker::IPC).to receive(:write_frame).and_wrap_original do |orig, io, payload|
+      raise Errno::EPIPE, "broken pipe" if Process.pid == parent_pid
+
+      orig.call(io, payload)
+    end
+    error_results = persistent_pool.execute([muts.first])
+    expect(error_results.length).to eq(1)
+    expect(error_results.first.status).to eq(:error)
+    expect(error_results.first.error_message).to include("Errno::EPIPE")
+  end
+
+  it "runs a freshly spawned worker's first mutation without probe_on_kill so poisoned retries resolve as :killed" do
+    muts = [build_mutation(1), build_mutation(2)]
+    non_idempotent_integration = Class.new(Hurui::Integration::Base) do
+      def example_durations = [0.001]
+
+      def run_mutation(mutation, probe_on_kill: true, **)
+        if mutation.id == 2 && probe_on_kill
+          Hurui::Integration::MutationOutcome.new(status: :poisoned, error_message: "Worker state poisoned", duration: 0.001)
+        else
+          Hurui::Integration::MutationOutcome.new(status: :killed, killing_test: "spec/demo_spec.rb[1:1]", examples_run: 1, duration: 0.001)
+        end
+      end
+    end.new
+
+    installation = Hurui::Schemata::Installation.new(installed_ids: { 1 => true, 2 => true }, fallbacks: {})
+    pool = described_class.new(
+      config: Hurui::Config.new(jobs: 1),
+      integration: non_idempotent_integration,
+      installation: installation,
+      mutations_by_id: muts.to_h { |mut| [mut.id, mut] },
+      spec_files_by_source: { "lib/demo.rb" => ["spec/demo_spec.rb"] },
+      timeout_sec: 2.0,
+      isolation: noop_isolation
+    )
+
+    results = pool.execute(muts)
+    expect(results.map(&:status)).to eq(%i[killed killed])
+  end
+
   describe Hurui::Support::Platform do
     it "raises UnsupportedPlatformError when Process.fork is unavailable" do
       allow(Process).to receive(:respond_to?).with(:fork).and_return(false)

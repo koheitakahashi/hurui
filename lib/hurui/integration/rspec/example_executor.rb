@@ -34,6 +34,7 @@ module Hurui
         def initialize(logger: nil)
           @null_reporter = NullReporter.new
           @active_context_stack = []
+          @initialized_ancestors = {}.compare_by_identity
           @logger = logger
         end
 
@@ -80,7 +81,7 @@ module Hurui
         def run_example(entry)
           transition_context_stack!(entry) if entry.has_context_hooks || !@active_context_stack.empty?
           run_example_raw(entry)
-        rescue SignalException, SystemExit, NoMemoryError
+        rescue SignalException, NoMemoryError
           raise
         rescue Exception => error # rubocop:disable Lint/RescueException
           [false, error]
@@ -118,6 +119,7 @@ module Hurui
         def run_example_raw(entry)
           ex = entry.example
           reset_example!(ex)
+          ensure_ancestors_initialized!(entry.group)
           instance = entry.group.new
           if entry.has_context_hooks && entry.group.respond_to?(:set_ivars) && entry.group.respond_to?(:before_context_ivars)
             entry.group.set_ivars(instance, entry.group.before_context_ivars)
@@ -125,10 +127,23 @@ module Hurui
           passed = ex.run(instance, @null_reporter)
           exc = ex.exception
           [passed && exc.nil?, exc]
-        rescue SignalException, SystemExit, NoMemoryError
-          raise
-        rescue Exception => error # rubocop:disable Lint/RescueException
-          [false, error]
+        end
+
+        def ensure_ancestors_initialized!(group)
+          return unless group.respond_to?(:parent_groups)
+
+          ancestors = group.parent_groups
+          return if ancestors.length <= 1
+
+          ancestors[1..].reverse_each do |ancestor|
+            next if @initialized_ancestors[ancestor]
+
+            @initialized_ancestors[ancestor] = true
+            ancestor.new if ancestor.is_a?(Class) && ancestor.method(:new).owner != Class
+          end
+        rescue StandardError => error
+          @logger&.debug("Ancestor group initialization skipped: #{error.class}: #{error.message}")
+          nil
         end
 
         def reset_example!(example)
@@ -136,6 +151,10 @@ module Hurui
           example.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
           example.metadata[:execution_result] = example.execution_result
           example.instance_variable_set(:@example_group_instance, nil)
+          example.attempts = 0 if example.respond_to?(:attempts=)
+          example.instance_variable_set(:@attempts, 0) if example.instance_variable_defined?(:@attempts)
+          example.metadata.delete(:retry_attempts)
+          example.metadata.delete(:retry_exceptions)
         end
       end
     end

@@ -16,6 +16,7 @@ module Hurui
 
             slot_configs = {}
             cloned = []
+            completed = false
             DbIsolation.before_fork(logger: logger)
 
             begin
@@ -24,22 +25,23 @@ module Hurui
 
               worker_count.times do |slot|
                 clone_db = DbIsolation.truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 63)
+                cloned << clone_db
                 conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}"))
                 conn.execute(%(CREATE DATABASE "#{ident(clone_db)}" WITH TEMPLATE "#{ident(source_db)}"))
-                cloned << clone_db
                 slot_configs[slot] = cfg.merge(database: clone_db)
               end
+              completed = true
             rescue StandardError => error
               logger&.warn("PostgreSQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
-              partial = WorkerPlan.new(
-                adapter_kind: :postgresql, base_config: cfg, slot_configs: {},
-                cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
-              )
-              cleanup(partial, maintenance_db: maintenance_db, logger: logger)
               return nil
             ensure
+              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger) unless completed
               DbIsolation.before_fork(logger: logger)
-              ::ActiveRecord::Base.establish_connection(cfg)
+              begin
+                ::ActiveRecord::Base.establish_connection(cfg)
+              rescue StandardError
+                nil
+              end
             end
 
             WorkerPlan.new(
@@ -50,6 +52,16 @@ module Hurui
               sqlite_files: [],
               uses_test_env_number: false
             )
+          end
+
+          def cleanup_partial(cfg, cloned, maintenance_db: "postgres", logger: nil)
+            return if cloned.empty?
+
+            partial = WorkerPlan.new(
+              adapter_kind: :postgresql, base_config: cfg, slot_configs: {},
+              cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
+            )
+            cleanup(partial, maintenance_db: maintenance_db, logger: logger)
           end
 
           def cleanup(plan, maintenance_db: "postgres", logger: nil)
@@ -76,14 +88,32 @@ module Hurui
             candidates = [maintenance_db, "template1"].compact.reject(&:empty?).uniq
             last_error = nil
             candidates.each do |db|
-              ::ActiveRecord::Base.establish_connection(cfg.merge(database: db, schema_search_path: nil))
+              maint_cfg = maintenance_db_config(cfg, db)
+              ::ActiveRecord::Base.establish_connection(maint_cfg)
               conn = ::ActiveRecord::Base.connection
               conn.execute("SELECT 1")
+              disable_maintenance_timeouts(conn)
               return conn
             rescue StandardError => error
               last_error = error
             end
             raise last_error
+          end
+
+          def maintenance_db_config(cfg, db)
+            maint_cfg = cfg.merge(database: db, schema_search_path: nil)
+            if maint_cfg[:variables].is_a?(Hash)
+              cleaned = maint_cfg[:variables].reject { |key, _| %w[statement_timeout lock_timeout].include?(key.to_s.downcase) }
+              maint_cfg[:variables] = cleaned.merge("statement_timeout" => 0, "lock_timeout" => 0)
+            end
+            maint_cfg
+          end
+
+          def disable_maintenance_timeouts(conn)
+            conn.execute("SET statement_timeout = 0")
+            conn.execute("SET lock_timeout = 0")
+          rescue StandardError
+            nil
           end
 
           def drop_database(conn, clone_db, logger: nil)

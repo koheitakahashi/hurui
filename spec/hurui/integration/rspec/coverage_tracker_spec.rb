@@ -31,4 +31,25 @@ RSpec.describe Hurui::Integration::Rspec::CoverageTracker do
       expect(tracker.covering_examples_for(direct_mut, { 99 => true })).to eq([])
     end
   end
+
+  it "falls back to resolved spec examples for Ruby 3+ endless methods when line coverage does not increment" do
+    Dir.mktmpdir do |dir|
+      file_path = File.join(dir, "endless.rb")
+      File.write(file_path, "class EndlessDemo\n  def positive?(val) = val > 0\nend\n")
+      canonical = File.realpath(file_path)
+
+      tracker = described_class.new(subject_line_ranges: { [file_path, "EndlessDemo#positive?"] => 2..2 })
+      tracker.import_state!(line_coverage: {}, instrumented_lines: {}, coverage_available: true)
+
+      before_snap = { canonical => [1, 1, nil] }
+      after_snap = { canonical => [1, 1, nil] }
+      tracker.record_diff(3, [canonical], before_snap, after_snap)
+
+      mut = Hurui::Mutation.new(
+        id: 1, file_path: file_path, subject_name: "EndlessDemo#positive?", operator: :comparison_operator,
+        offset: 0, length: 1, replacement: ">=", line: 2, end_line: 2, whole_body: false
+      )
+      expect(tracker.covering_examples_for(mut, { 3 => true })).to eq([3])
+    end
+  end
 end

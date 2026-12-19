@@ -1,12 +1,11 @@
 # frozen_string_literal: true
 
-require "erb"
 require "securerandom"
-require "yaml"
 require_relative "db_isolation/adapters/sqlite"
 require_relative "db_isolation/adapters/postgresql"
 require_relative "db_isolation/adapters/mysql"
 require_relative "db_isolation/cleanup_registry"
+require_relative "db_isolation/test_env_config"
 
 module Hurui
   module Worker
@@ -20,14 +19,19 @@ module Hurui
         ActiveRecord::LockWaitTimeout
         ActiveRecord::StatementTimeout
         ActiveRecord::ConnectionNotEstablished
+        ActiveRecord::ConnectionFailed
+        ActiveRecord::AdapterTimeout
         SQLite3::BusyException
         SQLite3::LockedException
         Mysql2::Error::ConnectionError
         Mysql2::Error::TimeoutError
         Trilogy::ConnectionError
-        Trilogy::ConnectionClosedError
+        Trilogy::BaseConnectionError
+        Trilogy::ConnectionClosed
         Trilogy::TimeoutError
       ].freeze
+
+      MAX_CAUSE_DEPTH = 10
 
       WorkerPlan = Data.define(:adapter_kind, :base_config, :slot_configs, :cloned_databases, :sqlite_files, :uses_test_env_number)
 
@@ -38,13 +42,16 @@ module Hurui
       end
 
       def transient_error?(exception)
-        return false unless exception
+        current = exception
+        depth = 0
+        while current && depth < MAX_CAUSE_DEPTH
+          return true if current.class.ancestors.any? { |mod| TRANSIENT_ERROR_CLASS_NAMES.include?(mod.name) }
 
-        klass = exception.class
-        while klass && klass != Object
-          return true if TRANSIENT_ERROR_CLASS_NAMES.include?(klass.name)
+          next_cause = current.respond_to?(:cause) ? current.cause : nil
+          break if next_cause.nil? || next_cause.equal?(current)
 
-          klass = klass.superclass
+          current = next_cause
+          depth += 1
         end
         false
       end
@@ -63,7 +70,18 @@ module Hurui
         warn_if_multiple_databases!(log)
         root = config&.root
 
-        return build_test_env_plan(kind, cfg, worker_count, root: root) if database_yml_uses_test_env_number?(root: root)
+        if database_yml_uses_test_env_number?(root: root)
+          test_env_plan = build_test_env_plan(kind, cfg, worker_count, root: root)
+          missing = TestEnvConfig.missing_worker_databases(kind, test_env_plan.slot_configs, base_database: cfg[:database], root: root)
+          return test_env_plan if missing.empty?
+
+          if copy_worker_databases
+            log.debug("TEST_ENV_NUMBER worker databases not found (#{missing.join(", ")}); cloning from #{cfg[:database]} instead.")
+          else
+            log.warn("TEST_ENV_NUMBER worker databases not found (#{missing.join(", ")}); workers may fail to connect.")
+            return test_env_plan
+          end
+        end
 
         return nil unless copy_worker_databases
 
@@ -112,7 +130,7 @@ module Hurui
         slot_cfg = plan&.slot_configs&.[](worker_index)
         if slot_cfg
           begin
-            ::ActiveRecord::Base.establish_connection(slot_cfg)
+            reestablish_worker_connections!(slot_cfg, plan: plan, worker_index: worker_index, logger: logger)
           rescue StandardError => error
             logger&.warn("Worker #{worker_index} failed to connect to isolated DB (#{error.class}: #{error.message})")
             raise
@@ -124,21 +142,65 @@ module Hurui
         Adapters::Sqlite.apply_worker_pragmas(isolated_clone: !plan.uses_test_env_number, logger: logger)
       end
 
+      def reestablish_worker_connections!(slot_cfg, plan:, worker_index:, logger: nil)
+        ::ActiveRecord::Base.establish_connection(slot_cfg)
+        base_db = plan&.base_config&.[](:database)
+        slot_db = slot_cfg[:database]
+        return unless base_db && slot_db && base_db != slot_db
+
+        handler = ::ActiveRecord::Base.connection_handler
+        return unless handler.respond_to?(:establish_connection)
+
+        reestablish_matching_pools!(handler, base_db: base_db, slot_cfg: slot_cfg, worker_index: worker_index, logger: logger)
+      end
+
+      def reestablish_matching_pools!(handler, base_db:, slot_cfg:, worker_index:, logger: nil)
+        each_pool(handler) do |pool|
+          next unless pool.respond_to?(:db_config) && pool.respond_to?(:pool_config)
+
+          db_cfg = pool.db_config
+          next unless db_cfg && db_cfg.database == base_db
+
+          owner = pool_owner_name(pool.pool_config)
+          next unless owner
+
+          pool_hash = db_cfg.respond_to?(:configuration_hash) ? db_cfg.configuration_hash : {}
+          merged = pool_hash.merge(database: slot_cfg[:database])
+          handler.establish_connection(merged, owner_name: owner, role: pool.role, shard: pool.shard)
+        rescue StandardError => error
+          logger&.debug("Worker #{worker_index} skipped secondary pool #{owner}: #{error.class}: #{error.message}")
+        end
+      end
+
+      def pool_owner_name(pool_config)
+        return nil unless pool_config
+
+        if pool_config.respond_to?(:connection_descriptor) && pool_config.connection_descriptor
+          pool_config.connection_descriptor.name
+        elsif pool_config.respond_to?(:connection_class)
+          owner = pool_config.connection_class
+          owner.is_a?(Module) ? owner.name : owner
+        end
+      end
+
       def cleanup(plan, config: nil, stderr: $stderr, logger: nil)
         return unless plan
 
-        CleanupRegistry.unregister(plan)
         log = logger || Support::Logger.new(io: stderr, debug: config&.debug? || false, quiet: config&.quiet? || false)
-        case plan.adapter_kind
-        when :sqlite
-          Adapters::Sqlite.cleanup(plan)
-        when :postgresql
-          Adapters::Postgresql.cleanup(plan, maintenance_db: config&.database&.pg_maintenance_db || "postgres", logger: log)
-        when :mysql
-          Adapters::Mysql.cleanup(plan, logger: log)
+        begin
+          case plan.adapter_kind
+          when :sqlite
+            Adapters::Sqlite.cleanup(plan)
+          when :postgresql
+            Adapters::Postgresql.cleanup(plan, maintenance_db: config&.database&.pg_maintenance_db || "postgres", logger: log)
+          when :mysql
+            Adapters::Mysql.cleanup(plan, logger: log)
+          end
+        rescue StandardError => error
+          log&.warn("Failed to clean up worker databases: #{error.message}")
+        ensure
+          CleanupRegistry.unregister(plan)
         end
-      rescue StandardError => error
-        log&.warn("Failed to clean up worker databases: #{error.message}")
       end
 
       def classify_adapter(adapter)
@@ -188,57 +250,10 @@ module Hurui
         pools.each(&)
       end
 
-      def database_yml_path(root: nil)
-        candidates = []
-        candidates << File.join(root.to_s, "config", "database.yml") if root && !root.to_s.empty?
-        candidates << File.join(::Rails.root.to_s, "config", "database.yml") if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
-        candidates << File.join("config", "database.yml")
-        candidates.uniq.find { |path| File.exist?(path) }
-      rescue StandardError
-        nil
-      end
-
-      def database_yml_uses_test_env_number?(root: nil)
-        path = database_yml_path(root: root)
-        return false unless path
-
-        File.read(path).include?("TEST_ENV_NUMBER")
-      rescue StandardError
-        false
-      end
-
-      def resolve_test_env_config(slot, fallback_cfg, root: nil)
-        path = database_yml_path(root: root)
-        return fallback_cfg unless path
-
-        prev = ENV.fetch("TEST_ENV_NUMBER", nil)
-        begin
-          ENV["TEST_ENV_NUMBER"] = slot.zero? ? "" : (slot + 1).to_s
-          rendered = ERB.new(File.read(path)).result
-          parsed = YAML.safe_load(rendered, aliases: true) || {}
-          env_cfg = parsed[ENV["RAILS_ENV"] || "test"]
-          return fallback_cfg unless env_cfg.is_a?(Hash)
-
-          target = env_cfg.key?("adapter") ? env_cfg : env_cfg.values.find { |val| val.is_a?(Hash) && val.key?("adapter") }
-          return fallback_cfg unless target
-
-          resolved = target.transform_keys(&:to_sym)
-          resolve_sqlite_test_env_path(resolved, root: root)
-        ensure
-          prev.nil? ? ENV.delete("TEST_ENV_NUMBER") : ENV["TEST_ENV_NUMBER"] = prev
-        end
-      rescue StandardError
-        fallback_cfg
-      end
-
-      def resolve_sqlite_test_env_path(db_cfg, root: nil)
-        return db_cfg unless root && !root.to_s.empty? && classify_adapter(db_cfg[:adapter]) == :sqlite
-
-        db_path = db_cfg[:database].to_s
-        return db_cfg if db_path.empty? || db_path == ":memory:" || File.absolute_path?(db_path)
-
-        db_cfg.merge(database: File.expand_path(Support::PathUtils.resolve_in_root(db_path, root: root)))
-      end
+      def database_yml_path(root: nil) = TestEnvConfig.database_yml_path(root: root)
+      def database_yml_uses_test_env_number?(root: nil) = TestEnvConfig.uses_test_env_number?(root: root)
+      def resolve_test_env_config(slot, fallback_cfg, root: nil) = TestEnvConfig.resolve(slot, fallback_cfg, root: root)
+      def resolve_sqlite_test_env_path(db_cfg, root: nil) = TestEnvConfig.resolve_sqlite_path(db_cfg, root: root)
 
       def run_with_pool_parallelism(items, max_threads: 4, &block)
         return if items.empty?
@@ -256,25 +271,22 @@ module Hurui
         execute_pool_threads(pool, items, concurrency, &block)
       end
 
-      def truncate_db_name(name, max_len)
-        return name if name.length <= max_len
+      def truncate_db_name(name, max_bytes)
+        return name if name.bytesize <= max_bytes
 
-        suffix = name[-16..]
-        prefix = name[0...(max_len - suffix.length)]
+        suffix = name[-16..] || name
+        budget = [max_bytes - suffix.bytesize, 0].max
+        prefix = +""
+        name.each_char do |char|
+          break if prefix.bytesize + char.bytesize > budget
+
+          prefix << char
+        end
         "#{prefix}#{suffix}"
       end
 
       def build_test_env_plan(kind, cfg, worker_count, root: nil)
-        slot_configs = {}
-        worker_count.times { |slot| slot_configs[slot] = resolve_test_env_config(slot, cfg, root: root) }
-        WorkerPlan.new(
-          adapter_kind: kind,
-          base_config: cfg,
-          slot_configs: slot_configs,
-          cloned_databases: [],
-          sqlite_files: [],
-          uses_test_env_number: true
-        )
+        TestEnvConfig.build_plan(kind, cfg, worker_count, root: root)
       end
 
       def execute_pool_threads(pool, items, concurrency, &block)

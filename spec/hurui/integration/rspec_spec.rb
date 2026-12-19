@@ -95,6 +95,29 @@ RSpec.describe Hurui::Integration::Rspec do
       expect(slow_runner.baseline_failures.first[:error]).to include("Baseline timed out")
     end
 
+    it "returns nil promptly from reap_baseline_status on a non-exiting child and returns Process::Status when exited" do
+      runner = described_class.new(Hurui::Config.new)
+
+      fast_pid = Process.fork { exit!(7) }
+      fast_status = runner.send(:reap_baseline_status, fast_pid)
+      expect(fast_status).to be_a(Process::Status)
+      expect(fast_status.exitstatus).to eq(7)
+
+      hanging_pid = Process.fork do
+        Process.setpgrp
+        sleep(10)
+      end
+      begin
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        status = runner.send(:reap_baseline_status, hanging_pid, timeout: 0.1)
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        expect(status).to be_nil
+        expect(elapsed).to be < 1.0
+      ensure
+        Hurui::Support::Platform.kill_process_group(hanging_pid)
+      end
+    end
+
     it "derives baseline_timeout_sec from config.effective_baseline_timeout, cleans up $LOAD_PATH safely, and preserves custom logger across #prepare" do
       cfg_default = Hurui::Config.new
       expect(described_class.new(cfg_default).send(:baseline_timeout_sec)).to eq(300.0)
@@ -264,6 +287,18 @@ RSpec.describe Hurui::Integration::Rspec do
           expect(status.exitstatus).to eq(130)
           expect { Process.kill(0, worker_pid) }.to raise_error(Errno::ESRCH)
         end
+      end
+    end
+
+    it "formats signal-terminated baseline failures with a macOS SIGABRT fork-safety hint when applicable" do
+      runner = described_class.new(Hurui::Config.new)
+      sigkill_status = Struct.new(:termsig).new(Signal.list["KILL"])
+      expect(runner.send(:baseline_exit_error_message, sigkill_status)).to include("signal #{Signal.list["KILL"]}")
+      expect(runner.send(:baseline_exit_error_message, nil)).to eq("Baseline child process exited unexpectedly")
+
+      if RUBY_PLATFORM.include?("darwin")
+        sigabrt_status = Struct.new(:termsig).new(Signal.list["ABRT"])
+        expect(runner.send(:baseline_exit_error_message, sigabrt_status)).to include("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES")
       end
     end
   end

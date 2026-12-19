@@ -54,16 +54,22 @@ module Hurui
             wal_src = "#{db_path}-wal"
             shm_src = "#{db_path}-shm"
             copy_wal = File.exist?(wal_src) && File.size(wal_src).positive?
+            completed = false
 
-            worker_count.times do |slot|
-              worker_db = File.join(target_dir, "hurui_#{token}_w#{slot}.sqlite3")
-              fast_copy_file(db_path, worker_db)
-              if copy_wal
-                fast_copy_file(wal_src, "#{worker_db}-wal")
-                fast_copy_file(shm_src, "#{worker_db}-shm") if File.exist?(shm_src)
+            begin
+              worker_count.times do |slot|
+                worker_db = File.join(target_dir, "hurui_#{token}_w#{slot}.sqlite3")
+                sqlite_files << worker_db
+                fast_copy_file(db_path, worker_db)
+                if copy_wal
+                  fast_copy_file(wal_src, "#{worker_db}-wal")
+                  fast_copy_file(shm_src, "#{worker_db}-shm") if File.exist?(shm_src)
+                end
+                slot_configs[slot] = cfg.merge(database: worker_db)
               end
-              sqlite_files << worker_db
-              slot_configs[slot] = cfg.merge(database: worker_db)
+              completed = true
+            ensure
+              cleanup_partial(cfg, sqlite_files, target_dir, tmp_dir) unless completed
             end
 
             WorkerPlan.new(
@@ -74,6 +80,15 @@ module Hurui
               sqlite_files: sqlite_files,
               uses_test_env_number: false
             )
+          end
+
+          def cleanup_partial(cfg, sqlite_files, target_dir, tmp_dir)
+            partial = WorkerPlan.new(
+              adapter_kind: :sqlite, base_config: cfg, slot_configs: {},
+              cloned_databases: [], sqlite_files: sqlite_files, uses_test_env_number: false
+            )
+            cleanup(partial)
+            Dir.rmdir(target_dir) if tmp_dir.nil? && File.basename(target_dir).start_with?("hurui_db_") && Dir.exist?(target_dir) && Dir.empty?(target_dir)
           end
 
           def apply_worker_pragmas(isolated_clone: false, logger: nil)

@@ -147,16 +147,22 @@ module Hurui
       end
 
       def eval_def_in_module(target_mod, def_source, method_name, visibility, singleton, file_path, start_line, lexical_nesting: [], logger: nil)
-        code = singleton ? def_source.sub(/\A(\s*def\s+)self\./, '\1') : def_source
+        stripped_code = singleton ? def_source.sub(/\A(\s*def\s+)self\./, '\1') : def_source
+        def_self = singleton && def_source.match?(/\A\s*def\s+self\./)
 
         prev_verbose = $VERBOSE
         $VERBOSE = nil
         begin
           Sorbet.redefine_method(target_mod, method_name, visibility, singleton, logger: logger) do
             if lexical_nesting && !lexical_nesting.empty?
-              eval_with_lexical_nesting(target_mod, lexical_nesting, singleton, code, file_path, start_line)
+              eval_with_lexical_nesting(
+                target_mod, lexical_nesting,
+                def_self ? def_source : stripped_code, stripped_code,
+                file_path, start_line,
+                use_singleton_class: singleton && !def_self
+              )
             else
-              target_mod.module_eval(code, file_path, start_line)
+              target_mod.module_eval(stripped_code, file_path, start_line)
             end
           end
         ensure
@@ -164,12 +170,12 @@ module Hurui
         end
       end
 
-      def eval_with_lexical_nesting(target_mod, lexical_nesting, singleton, code, file_path, start_line)
+      def eval_with_lexical_nesting(target_mod, lexical_nesting, code, fallback_code, file_path, start_line, use_singleton_class: false)
         openers = lexical_nesting.each_with_index.map do |(kind, name), idx|
           scoped = idx.zero? && !name.start_with?("::") ? "::#{name}" : name
           "#{kind} #{scoped}"
         end
-        openers << "class << self" if singleton
+        openers << "class << self" if use_singleton_class
         closers = Array.new(openers.length, "end").join("; ")
         wrapped = String.new(encoding: code.encoding)
         wrapped << "#{openers.join("; ")}\n"
@@ -178,7 +184,7 @@ module Hurui
         eval_line = [start_line - 1, 1].max
         Kernel.eval(wrapped, TOPLEVEL_BINDING, file_path, eval_line) # rubocop:disable Security/Eval
       rescue TypeError, NameError
-        target_mod.module_eval(code, file_path, start_line)
+        target_mod.module_eval(fallback_code, file_path, start_line)
       end
     end
   end

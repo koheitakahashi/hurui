@@ -93,13 +93,36 @@ module Hurui
         super
       end
 
+      MAX_COLLECTION_DELETE_ELEMENTS = 12
+      MAX_ARGUMENT_REMOVAL_ITEMS = 8
+
       def visit_array_node(node)
-        emit_node(:array_literal, node, "[]") if node.elements.any? && node.opening_loc
+        if node.elements.any? && node.opening_loc
+          emit_node(:array_literal, node, "[]")
+          emit_collection_element_deletions(:array_literal, node, "[", "]") unless node.opening_loc.slice.start_with?("%")
+        end
         super
       end
 
       def visit_hash_node(node)
-        emit_node(:hash_literal, node, "{}") if node.elements.any? && node.opening_loc
+        if node.elements.any? && node.opening_loc
+          emit_node(:hash_literal, node, "{}")
+          emit_collection_element_deletions(:hash_literal, node, "{ ", " }")
+        end
+        super
+      end
+
+      def visit_regular_expression_node(node)
+        content_loc = node.content_loc
+        if content_loc
+          content = content_loc.slice
+          if (stripped = strip_leading_regex_anchor(content))
+            emit_loc(:regexp_anchor_removal, content_loc, stripped)
+          end
+          if (stripped = strip_trailing_regex_anchor(content))
+            emit_loc(:regexp_anchor_removal, content_loc, stripped)
+          end
+        end
         super
       end
 
@@ -252,12 +275,13 @@ module Hurui
 
       def emit_named_call_mutations(node, name, msg_loc)
         if msg_loc && node.receiver && (swap = Operators::METHOD_NAME_SWAPS[name])
-          emit_loc(:method_swap, msg_loc, swap)
+          Array(swap).each { |repl| emit_loc(:method_swap, msg_loc, repl) }
         end
 
         emit_loc(:bang_method, msg_loc, name.to_s.delete_suffix("!")) if msg_loc && node.receiver && Operators::BANG_METHODS.include?(name)
 
-        emit_node(:chain_removal, node, node.receiver.location.slice) if node.receiver && node.arguments.nil? && node.block.nil? && Operators::CHAIN_REMOVALS.include?(name)
+        emit_chain_removal_mutation(node, name)
+        emit_argument_removal_mutations(node, name, msg_loc)
 
         return unless msg_loc && node.receiver &&
                       !Operators::COMPARISON_SWAPS.key?(name) &&
@@ -265,6 +289,71 @@ module Hurui
                       name != :!
 
         emit_node(:call_to_nil, node, "nil")
+      end
+
+      def emit_chain_removal_mutation(node, name)
+        return unless node.receiver && node.block.nil?
+        return unless (node.arguments.nil? && Operators::CHAIN_REMOVALS.include?(name)) || Operators::QUERY_CHAIN_REMOVALS.include?(name)
+
+        emit_node(:chain_removal, node, node.receiver.location.slice)
+      end
+
+      def emit_argument_removal_mutations(node, name, msg_loc)
+        return unless msg_loc && node.arguments
+        return unless msg_loc.slice.match?(/\A[A-Za-z_]/)
+        return if name.to_s.end_with?("=")
+
+        items = expand_call_argument_items(node.arguments.arguments)
+        return if items.empty? || items.length > MAX_ARGUMENT_REMOVAL_ITEMS
+
+        args_loc = node.arguments.location
+        items.length.times do |drop_idx|
+          remaining = items.each_with_index.filter_map { |slice, idx| slice unless idx == drop_idx }
+          if remaining.empty?
+            next unless node.opening_loc && !node.block.is_a?(Prism::BlockArgumentNode)
+
+            emit_loc(:argument_removal, args_loc, "")
+          else
+            emit_loc(:argument_removal, args_loc, remaining.join(", "))
+          end
+        end
+      end
+
+      def expand_call_argument_items(arguments)
+        arguments.flat_map do |arg|
+          if arg.is_a?(Prism::KeywordHashNode)
+            arg.elements.map { |elem| elem.location.slice }
+          else
+            [arg.location.slice]
+          end
+        end
+      end
+
+      def emit_collection_element_deletions(operator, node, open_delim, close_delim)
+        elements = node.elements
+        return unless elements.length.between?(2, MAX_COLLECTION_DELETE_ELEMENTS)
+
+        slices = elements.map { |elem| elem.location.slice }
+        slices.length.times do |drop_idx|
+          remaining = slices.each_with_index.filter_map { |slice, idx| slice unless idx == drop_idx }
+          emit_node(operator, node, "#{open_delim}#{remaining.join(", ")}#{close_delim}")
+        end
+      end
+
+      def strip_leading_regex_anchor(content)
+        if content.start_with?('\A')
+          content.delete_prefix('\A')
+        elsif content.start_with?("^")
+          content.delete_prefix("^")
+        end
+      end
+
+      def strip_trailing_regex_anchor(content)
+        if content.match?(/(?:\A|[^\\])(?:\\\\)*\\[zZ]\z/)
+          content[0...-2]
+        elsif content.match?(/(?:\A|[^\\])(?:\\\\)*\$\z/)
+          content[0...-1]
+        end
       end
 
       def emit_predicate_mutations(predicate)
