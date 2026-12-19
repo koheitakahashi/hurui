@@ -534,4 +534,44 @@ RSpec.describe Hurui::Worker::DbIsolation do
       end
     end
   end
+
+  describe "config.root propagation" do
+    it "resolves config/database.yml and SQLite database/tmp_dir paths relative to config.root" do
+      Dir.mktmpdir do |outer|
+        engine_root = File.join(outer, "engines", "billing")
+        FileUtils.mkdir_p(File.join(engine_root, "config"))
+        FileUtils.mkdir_p(File.join(engine_root, "db"))
+        File.write(File.join(engine_root, "config", "database.yml"), <<~YAML)
+          test:
+            adapter: postgresql
+            database: billing_test<%= ENV['TEST_ENV_NUMBER'] %>
+        YAML
+        sqlite_src = File.join(engine_root, "db", "billing_test.sqlite3")
+        File.binwrite(sqlite_src, "SQLite format 3\0test")
+
+        Dir.chdir(outer) do
+          expect(described_class.database_yml_path(root: engine_root)).to eq(File.join(engine_root, "config", "database.yml"))
+          expect(described_class.database_yml_uses_test_env_number?(root: engine_root)).to be(true)
+          expect(described_class.resolve_test_env_config(1, {}, root: engine_root)[:database]).to eq("billing_test2")
+
+          resolved_db = described_class::Adapters::Sqlite.resolve_path("db/billing_test.sqlite3", root: engine_root)
+          expect(resolved_db).to eq(File.expand_path(sqlite_src))
+
+          plan = described_class::Adapters::Sqlite.prepare(
+            { adapter: "sqlite3", database: "db/billing_test.sqlite3" },
+            2,
+            "root1234",
+            tmp_dir: "tmp/worker_dbs",
+            root: engine_root
+          )
+          expect(plan).not_to be_nil
+          expected_dir = File.expand_path(File.join(engine_root, "tmp", "worker_dbs"))
+          expect(plan.sqlite_files).to all(start_with(expected_dir))
+          expect(plan.sqlite_files).to all(satisfy { |path| File.exist?(path) })
+          described_class::Adapters::Sqlite.cleanup(plan)
+          expect(plan.sqlite_files).to all(satisfy { |path| !File.exist?(path) })
+        end
+      end
+    end
+  end
 end

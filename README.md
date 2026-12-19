@@ -172,6 +172,8 @@ end
 
 Top-level `Hurui::*` entrypoints (`Hurui.run`, `Hurui.subjects`, `Hurui::Config`, `Hurui::ConfigLoader`, `Hurui::PluginLoader`, `Hurui::TargetResolver`, `Hurui::Subject`, `Hurui::Mutation`, `Hurui::MutationResult`, `Hurui::RunReport`, `Hurui::Runner`, `Hurui::CLI`, `Hurui::Cache`, `Hurui::RakeTask`, `Hurui::Railtie`), `Hurui::Reporter::*`, `Hurui::Integration::*`, and `Hurui::Mutator::{Context,Operators}` are marked `@api public` and typed in `sig/hurui.rbs`. Domain submodules under `Hurui::Source::*`, `Hurui::Worker::*`, `Hurui::Schemata::*`, `Hurui::Runner::Planner`, and `Hurui::Support::*` are `@api private`.
 
+> **In-process execution note**: `Hurui.run` mutates process-global state (`RSpec.world`, `Coverage`, `$__hurui_m`, `$VERBOSE`, and `ENV["TEST_ENV_NUMBER"]`) and is not thread-safe. While `RSpec.configuration.reporter` and added `$LOAD_PATH` entries are restored on completion, prefer subprocess execution (CLI or `Hurui::RakeTask` with default `in_process = false`) when invoking Hurui repeatedly or from an existing application/test process.
+
 ### Sample Output
 
 ```text
@@ -229,6 +231,7 @@ reporting:
 timeout:
   seconds: null               # fixed timeout in seconds (null: adaptive)
   factor: 10.0                # adaptive timeout multiplier
+  baseline_seconds: null      # baseline timeout in seconds (null: 300 or 10x timeout.seconds)
 
 database:
   copy_workers: true          # automatic SQLite/PostgreSQL/MySQL worker DB isolation
@@ -262,7 +265,7 @@ cache:
 | `--min-score FLOAT` / `--fail-fast [N]` | CI quality gate and early-stop controls (`--fail-fast` exits `1` when triggered) |
 | `--[no-]incremental` / `--cache-dir DIR` / `--[no-]probe-first` | Digest caching (relative-offset safe) and untested-method short-circuiting |
 | `--[no-]baseline` | Run baseline check, per-example coverage collection, and timing before mutating (default: on) |
-| `-t, --timeout SEC` / `--timeout-factor K` | Fixed or adaptive per-mutation process-group timeout |
+| `-t, --timeout SEC` / `--timeout-factor K` / `--baseline-timeout SEC` | Fixed/adaptive per-mutation timeout and baseline suite timeout (default: 300s or 10x `--timeout`) |
 | `--preload FILE` / `--no-preload` | Preload helper before forking (auto-detects `rails_helper` / `spec_helper`) |
 | `--[no-]copy-worker-databases` / `--pg-maintenance-db` / `--sqlite-tmp-dir` | Automatic per-worker database cloning controls |
 | `--[no-]suggest-tests` / `--[no-]color` / `--[no-]progress` | Targeted RSpec hints, ANSI coloring (respects `NO_COLOR`), and progress bar |

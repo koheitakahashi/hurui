@@ -48,6 +48,7 @@ module Hurui
         timeout:
           seconds: null               # fixed timeout in seconds (null: adaptive)
           factor: 10.0                # adaptive timeout multiplier
+          baseline_seconds: null      # baseline timeout in seconds (null: 300 or 10x timeout.seconds)
 
         database:
           copy_workers: true          # automatic SQLite/PostgreSQL/MySQL worker DB isolation

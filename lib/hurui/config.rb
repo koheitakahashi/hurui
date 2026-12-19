@@ -43,7 +43,8 @@ module Hurui
       }.freeze,
       timeout: {
         seconds: nil,
-        factor: 10.0
+        factor: 10.0,
+        baseline_seconds: nil
       }.freeze,
       database: {
         copy_workers: true,
@@ -104,7 +105,8 @@ module Hurui
     # @api public
     def self.load(config_file = nil, skip_config_file: false, **options)
       validate_option_keys!(options)
-      root = options[:root] ? File.expand_path(options[:root].to_s) : nil
+      validate_root_option!(options[:root])
+      root = options[:root] ? File.expand_path(options[:root]) : nil
       file_opts = skip_config_file ? {} : ConfigLoader.load(config_file, root: root)
       validate_option_keys!(file_opts, source: config_file || "config file", allowed: YAML_KNOWN_KEYS)
 
@@ -158,12 +160,12 @@ module Hurui
         baseline: @baseline,
         debug: @debug,
         quiet: @quiet,
-        mutation: @mutation.to_h,
-        specs: @specs.to_h,
+        mutation: @mutation.to_config_hash,
+        specs: @specs.to_config_hash,
         reporting: @reporting.to_config_hash,
-        timeout: @timeout.to_h,
-        database: @database.to_h,
-        cache: @cache.to_h
+        timeout: @timeout.to_config_hash,
+        database: @database.to_config_hash,
+        cache: @cache.to_config_hash
       }
     end
 
@@ -212,9 +214,7 @@ module Hurui
     def progress? = @reporting.progress? && !@quiet
 
     def excluded_path?(path)
-      return false if @exclude.empty?
-
-      TargetResolver.new(root: @root).excluded_path?(path, @exclude)
+      TargetResolver.excluded_path?(path, @exclude)
     end
 
     def effective_preload
@@ -230,10 +230,12 @@ module Hurui
       @timeout.effective_seconds(baseline_sec, worker_count: worker_count)
     end
 
-    def subject_matches_target?(subject)
-      return true if @targets.empty?
+    def effective_baseline_timeout
+      @timeout.effective_baseline_seconds
+    end
 
-      @targets.any? { |expr| match_single_target?(subject, expr) }
+    def subject_matches_target?(subject)
+      TargetResolver.subject_matches_any?(subject, @targets)
     end
 
     def resolve_in_root(path)
@@ -293,7 +295,7 @@ module Hurui
       return SECTION_DEFAULTS[section] if raw.nil?
 
       expected_class = SECTION_CLASSES[section]
-      return raw.respond_to?(:to_config_hash) ? raw.to_config_hash : raw.to_h if raw.is_a?(expected_class)
+      return raw.to_config_hash if raw.is_a?(expected_class)
       raise ConfigurationError, "Invalid #{section} section: expected a Hash or #{expected_class}, got #{raw.class}" unless raw.is_a?(Hash)
 
       normalized = raw.each_with_object({}) do |(key, val), acc|
@@ -344,7 +346,8 @@ module Hurui
       opts = extract_section_hash(:timeout, raw)
       Timeout.new(
         seconds: opts[:seconds].nil? ? nil : parse_float(opts[:seconds], key: :"timeout.seconds"),
-        factor: parse_float(opts[:factor], key: :"timeout.factor")
+        factor: parse_float(opts[:factor], key: :"timeout.factor"),
+        baseline_seconds: opts[:baseline_seconds].nil? ? nil : parse_float(opts[:baseline_seconds], key: :"timeout.baseline_seconds")
       )
     end
 
@@ -402,6 +405,9 @@ module Hurui
       raise ConfigurationError, "Invalid jobs '#{@jobs}': must be >= 1" if !@jobs.nil? && @jobs < 1
       raise ConfigurationError, "Invalid fail_fast '#{@fail_fast}': must be >= 1" if !@fail_fast.nil? && @fail_fast < 1
       raise ConfigurationError, "Invalid timeout.seconds '#{@timeout.seconds}': must be > 0" if !@timeout.seconds.nil? && @timeout.seconds <= 0.0
+      if !@timeout.baseline_seconds.nil? && @timeout.baseline_seconds <= 0.0
+        raise ConfigurationError, "Invalid timeout.baseline_seconds '#{@timeout.baseline_seconds}': must be > 0"
+      end
       return unless @timeout.factor <= 0.0
 
       raise ConfigurationError, "Invalid timeout.factor '#{@timeout.factor}': must be > 0"

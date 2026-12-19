@@ -51,6 +51,22 @@ module Hurui
           build_instance(klass, config: config, subject_line_ranges: subject_line_ranges, isolation: isolation, logger: logger)
         end
 
+        def prepare_instance(instance, config:, subject_line_ranges: {}, isolation: nil, logger: nil)
+          return instance unless instance.respond_to?(:prepare)
+
+          params = instance.method(:prepare).parameters
+          accepts_isolation = params.any? do |kind, param_name|
+            kind == :keyrest || (param_name == :isolation && %i[key keyreq].include?(kind))
+          end
+
+          if accepts_isolation
+            instance.prepare(config: config, subject_line_ranges: subject_line_ranges, isolation: isolation, logger: logger)
+          else
+            instance.prepare(config: config, subject_line_ranges: subject_line_ranges, logger: logger)
+          end
+          instance
+        end
+
         private
 
         def custom
@@ -72,13 +88,14 @@ module Hurui
         end
 
         def build_instance(klass, config:, subject_line_ranges:, isolation:, logger:)
-          if klass <= Hurui::Integration::Rspec
-            klass.new(config, subject_line_ranges: subject_line_ranges, isolation: isolation, logger: logger)
-          else
-            instance = klass.new
-            instance.prepare(config: config, subject_line_ranges: subject_line_ranges, logger: logger) if instance.respond_to?(:prepare)
-            instance
-          end
+          instance = klass.new
+          prepare_instance(
+            instance,
+            config: config,
+            subject_line_ranges: subject_line_ranges,
+            isolation: isolation,
+            logger: logger
+          )
         end
       end
     end

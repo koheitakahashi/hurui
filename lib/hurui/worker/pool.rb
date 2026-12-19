@@ -292,7 +292,6 @@ module Hurui
       def handle_worker_timeout(worker, queue, results_by_id, total_workers)
         batch = worker.current_batch
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - worker.started_at
-        kill_process_group(worker.pid)
         respawn_worker(worker, total_workers)
 
         if batch.length > 1

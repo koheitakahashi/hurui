@@ -18,12 +18,14 @@ module Hurui
       def skip_uncovered? = skip_uncovered
       def probe_first? = probe_first
       def skip_site?(name) = skip_sites.include?(name.to_sym)
+      def to_config_hash = to_h
     end
 
     # Spec discovery and preload settings (`specs:` in `.hurui.yml`).
     # @api public
     Specs = Data.define(:preload, :mappings, :pattern, :fallback_full_suite) do
       def fallback_full_suite? = fallback_full_suite
+      def to_config_hash = to_h
     end
 
     # Output format and presentation settings (`reporting:` in `.hurui.yml`).
@@ -58,9 +60,13 @@ module Hurui
       end
     end
 
-    # Per-mutation timeout settings (`timeout:` in `.hurui.yml`).
+    # Per-mutation and baseline timeout settings (`timeout:` in `.hurui.yml`).
     # @api public
-    Timeout = Data.define(:seconds, :factor) do
+    Timeout = Data.define(:seconds, :factor, :baseline_seconds) do
+      def initialize(seconds:, factor:, baseline_seconds: nil)
+        super
+      end
+
       def effective_seconds(baseline_sec = nil, worker_count: 1)
         return seconds if seconds&.positive?
 
@@ -70,21 +76,32 @@ module Hurui
 
         (baseline_sec * factor * contention).clamp(floor, Timeout::DEFAULT_CEILING)
       end
+
+      def effective_baseline_seconds
+        return baseline_seconds if baseline_seconds&.positive?
+
+        [Timeout::DEFAULT_BASELINE_SECONDS, seconds ? seconds * 10.0 : 0.0].max
+      end
+
+      def to_config_hash = to_h
     end
 
     Timeout.const_set(:DEFAULT_FLOOR, 10.0)
     Timeout.const_set(:DEFAULT_CEILING, 60.0)
+    Timeout.const_set(:DEFAULT_BASELINE_SECONDS, 300.0)
 
     # ActiveRecord worker database isolation settings (`database:` in `.hurui.yml`).
     # @api public
     Database = Data.define(:copy_workers, :pg_maintenance_db, :sqlite_tmp_dir) do
       def copy_workers? = copy_workers
+      def to_config_hash = to_h
     end
 
     # Incremental verdict cache settings (`cache:` in `.hurui.yml`).
     # @api public
     Cache = Data.define(:enabled, :dir) do
       def enabled? = enabled
+      def to_config_hash = to_h
     end
   end
 end

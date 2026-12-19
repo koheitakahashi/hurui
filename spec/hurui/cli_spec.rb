@@ -325,6 +325,11 @@ RSpec.describe Hurui::CLI do
         err_ver_extra = StringIO.new
         expect(described_class.new(%w[version extra], stderr: err_ver_extra).run).to eq(2)
         expect(err_ver_extra.string).to include("unexpected argument")
+
+        cli_bt = described_class.new(%w[--no-config --baseline-timeout 450 lib/sample.rb])
+        parsed_cfg, = cli_bt.send(:parse_run_config, banner: "Usage: hurui")
+        expect(parsed_cfg.timeout.baseline_seconds).to eq(450.0)
+        expect(parsed_cfg.effective_baseline_timeout).to eq(450.0)
       end
     end
   end

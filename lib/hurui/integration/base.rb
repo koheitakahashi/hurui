@@ -15,9 +15,10 @@ module Hurui
     #
     # @api public
     class Base
-      def prepare(config:, subject_line_ranges: {}, logger: nil)
+      def prepare(config:, subject_line_ranges: {}, isolation: nil, logger: nil)
         @config = config
         @subject_line_ranges = subject_line_ranges
+        @isolation = isolation
         @logger = logger
         self
       end
@@ -55,6 +56,10 @@ module Hurui
       end
 
       def teardown_context_hooks!
+        nil
+      end
+
+      def cleanup!
         nil
       end
     end

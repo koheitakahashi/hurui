@@ -94,6 +94,38 @@ RSpec.describe Hurui::Integration::Rspec do
       expect(slow_runner.run_baseline_isolated(target_files: [])).to be(false)
       expect(slow_runner.baseline_failures.first[:error]).to include("Baseline timed out")
     end
+
+    it "derives baseline_timeout_sec from config.effective_baseline_timeout and restores reporter and $LOAD_PATH on #cleanup!" do
+      cfg_default = Hurui::Config.new
+      expect(described_class.new(cfg_default).send(:baseline_timeout_sec)).to eq(300.0)
+
+      cfg_custom = Hurui::Config.new(timeout: { baseline_seconds: 900.0 })
+      expect(described_class.new(cfg_custom).send(:baseline_timeout_sec)).to eq(900.0)
+
+      cfg_scaled = Hurui::Config.new(timeout: { seconds: 60.0 })
+      expect(described_class.new(cfg_scaled).send(:baseline_timeout_sec)).to eq(600.0)
+
+      Dir.mktmpdir do |dir|
+        lib_dir = File.join(dir, "lib")
+        FileUtils.mkdir_p(lib_dir)
+        abs_lib = File.expand_path(lib_dir)
+
+        original_reporter = Object.new
+        fake_rspec_config = Struct.new(:reporter).new(original_reporter)
+
+        runner = described_class.new(Hurui::Config.new(root: dir, baseline: false))
+        allow(runner).to receive(:rspec_configuration).and_return(fake_rspec_config)
+        $LOAD_PATH.unshift(abs_lib)
+        runner.instance_variable_get(:@added_load_paths) << abs_lib
+        runner.instance_variable_set(:@previous_reporter, original_reporter)
+        runner.instance_variable_set(:@reporter_replaced, true)
+        fake_rspec_config.reporter = runner.instance_variable_get(:@executor).null_reporter
+
+        runner.cleanup!
+        expect(fake_rspec_config.reporter).to equal(original_reporter)
+        expect($LOAD_PATH).not_to include(abs_lib)
+      end
+    end
   end
 
   describe "RSpec feature compatibility and SIGINT handling E2E" do

@@ -178,11 +178,10 @@ module Hurui
       @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
       mut_def = Source::Splice.apply(@def_slice, offset - @def_start, length, replacement)
 
-      body_hash = mut_def.hash
-      return false if @seen_bodies[body_hash] == mut_def
+      return false if @seen_bodies.key?(mut_def)
       return false unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
-      @seen_bodies[body_hash] = mut_def
+      @seen_bodies[mut_def] = true
       true
     end
 

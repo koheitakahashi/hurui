@@ -3,6 +3,7 @@
 require "io/wait"
 require_relative "rspec/coverage_tracker"
 require_relative "rspec/example_executor"
+require_relative "rspec/killer_history"
 
 module Hurui
   module Integration
@@ -22,11 +23,11 @@ module Hurui
       attr_reader :entries, :loaded_spec_files, :example_durations, :baseline_duration,
                   :baseline_failures
 
-      def initialize(config, subject_line_ranges: {}, isolation: nil, logger: nil)
+      def initialize(config = nil, subject_line_ranges: {}, isolation: nil, logger: nil)
         super()
         @config = config
         @isolation = isolation || Worker::DbIsolation
-        @logger = logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
+        @logger = logger || (config ? Support::Logger.new(debug: config.debug?, quiet: config.quiet?) : Support::Logger.new)
         @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
         @executor = ExampleExecutor.new(logger: @logger)
         @entries = []
@@ -36,15 +37,17 @@ module Hurui
         @example_durations = []
         @baseline_failures = []
         @baseline_duration = 0.0
-        @kill_history = Hash.new { |hash, key| hash[key] = [] }
-        @line_kill_history = Hash.new { |hash, key| hash[key] = [] }
+        @killer_history = KillerHistory.new
         @spec_indices_cache = {}
+        @added_load_paths = []
+        @previous_reporter = nil
+        @reporter_replaced = false
       end
 
       def prepare(config:, subject_line_ranges: {}, isolation: nil, logger: nil)
         @config = config
         @isolation = isolation || @isolation || Worker::DbIsolation
-        @logger = logger || @logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
+        @logger = logger || Support::Logger.new(debug: config.debug?, quiet: config.quiet?)
         @coverage = CoverageTracker.new(subject_line_ranges: subject_line_ranges, logger: @logger)
         @executor = ExampleExecutor.new(logger: @logger)
         @spec_indices_cache.clear
@@ -69,14 +72,22 @@ module Hurui
 
         %w[lib spec].each do |dir|
           abs = File.expand_path(resolve_path(dir))
-          $LOAD_PATH.unshift(abs) if File.directory?(abs) && !$LOAD_PATH.include?(abs)
+          next unless File.directory?(abs) && !$LOAD_PATH.include?(abs)
+
+          $LOAD_PATH.unshift(abs)
+          @added_load_paths << abs
         end
 
         require_rspec!
         load_preload!
 
         RSpec.world.reset if RSpec.respond_to?(:world) && RSpec.world.respond_to?(:reset)
-        RSpec.configuration.reporter = @executor.null_reporter if RSpec.configuration.respond_to?(:reporter=)
+        rspec_cfg = rspec_configuration
+        if rspec_cfg.respond_to?(:reporter=)
+          @previous_reporter = rspec_cfg.reporter unless @reporter_replaced
+          @reporter_replaced = true
+          rspec_cfg.reporter = @executor.null_reporter
+        end
 
         unique_files = Array(spec_files).map { |file| @coverage.canonical_path(resolve_path(file)) }.uniq.select { |file| File.exist?(file) }
         unique_files.each { |file| load(file) }
@@ -169,6 +180,20 @@ module Hurui
 
       def teardown_context_hooks! = @executor.teardown_context_hooks!
 
+      def cleanup!
+        @coverage.suspend!
+        @executor.teardown_context_hooks!
+        rspec_cfg = rspec_configuration
+        if @reporter_replaced && rspec_cfg.respond_to?(:reporter=)
+          rspec_cfg.reporter = @previous_reporter
+          @previous_reporter = nil
+          @reporter_replaced = false
+        end
+        @added_load_paths.each { |path| $LOAD_PATH.delete(path) }
+        @added_load_paths.clear
+        nil
+      end
+
       private
 
       def require_rspec!
@@ -203,7 +228,7 @@ module Hurui
         require File.expand_path(preload) if preload && File.exist?(preload)
       end
 
-      def baseline_timeout_sec = [Config::Timeout::DEFAULT_CEILING * 4.0, 300.0].max
+      def baseline_timeout_sec = @config.effective_baseline_timeout
 
       def read_baseline_payload_with_timeout(r_io, pid)
         ready = r_io.wait_readable(baseline_timeout_sec)
@@ -370,40 +395,11 @@ module Hurui
       end
 
       def order_candidates(indices, subject_name, line)
-        return indices if indices.length <= 1
-
-        line_killers = @line_kill_history[[subject_name, line]]
-        subj_killers = @kill_history[subject_name]
-        return indices.sort_by { |idx| @example_durations[idx] || 0.0 } if line_killers.empty? && subj_killers.empty?
-
-        killer_rank = build_killer_rank(line_killers, subj_killers)
-        indices.sort_by do |idx|
-          rank = killer_rank[idx]
-          [rank ? 0 : 1, rank || 0, @example_durations[idx] || 0.0]
-        end
-      end
-
-      def build_killer_rank(line_killers, subj_killers)
-        killer_rank = {}
-        rank_val = 0
-        (line_killers + subj_killers).each do |idx|
-          next if killer_rank.key?(idx)
-
-          killer_rank[idx] = rank_val
-          rank_val += 1
-        end
-        killer_rank
+        @killer_history.order(indices, subject_name, line, @example_durations)
       end
 
       def record_killer(subject_name, line, example_idx)
-        push_killer(@line_kill_history[[subject_name, line]], example_idx)
-        push_killer(@kill_history[subject_name], example_idx)
-      end
-
-      def push_killer(list, example_idx)
-        list.delete(example_idx)
-        list.unshift(example_idx)
-        list.pop if list.length > 5
+        @killer_history.record(subject_name, line, example_idx)
       end
 
       def needs_survivor_confirmation?(mutation, all_indices, covering, any_context_hooks)
@@ -415,6 +411,10 @@ module Hurui
       end
 
       def resolve_path(path) = @config.resolve_in_root(path)
+
+      def rspec_configuration
+        defined?(::RSpec) ? RSpec.configuration : nil
+      end
     end
   end
 end

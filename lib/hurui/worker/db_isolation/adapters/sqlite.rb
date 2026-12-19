@@ -15,10 +15,15 @@ module Hurui
 
           module_function
 
-          def resolve_path(db_path)
+          def resolve_path(db_path, root: nil)
             raw = db_path.to_s
             return nil if raw.empty? || raw == ":memory:"
             return raw if File.absolute_path?(raw) && File.exist?(raw)
+
+            if root && !root.to_s.empty?
+              root_candidate = File.expand_path(raw, root.to_s)
+              return root_candidate if File.exist?(root_candidate)
+            end
 
             if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
               rails_candidate = File.expand_path(raw, ::Rails.root.to_s)
@@ -29,16 +34,17 @@ module Hurui
             File.exist?(cwd_candidate) ? cwd_candidate : nil
           end
 
-          def prepare(cfg, worker_count, token, tmp_dir: nil, logger: nil)
-            db_path = resolve_path(cfg[:database])
+          def prepare(cfg, worker_count, token, tmp_dir: nil, root: nil, logger: nil)
+            db_path = resolve_path(cfg[:database], root: root)
             return nil unless db_path
 
             checkpoint_wal(logger)
             DbIsolation.before_fork(logger: logger)
 
             target_dir = if tmp_dir
-                           FileUtils.mkdir_p(File.expand_path(tmp_dir))
-                           File.expand_path(tmp_dir)
+                           resolved_tmp = File.expand_path(Support::PathUtils.resolve_in_root(tmp_dir, root: root))
+                           FileUtils.mkdir_p(resolved_tmp)
+                           resolved_tmp
                          else
                            Dir.mktmpdir("hurui_db_")
                          end
