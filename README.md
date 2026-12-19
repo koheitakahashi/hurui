@@ -165,7 +165,3 @@ end
 ```bash
 bundle exec rake # runs rspec, rubocop, rbs validate, and rbs:test
 ```
-
-## License
-
-MIT License. See [LICENSE.txt](LICENSE.txt).
