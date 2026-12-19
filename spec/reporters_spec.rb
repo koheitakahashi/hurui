@@ -49,6 +49,18 @@ RSpec.describe "Hurui Reporters" do
       expect(out).to include("[UNCOVERED]")
       expect(out).to include("Suggestion:")
       expect(out).to include("Minimum score 80.00% not met")
+      expect(out).not_to include("Killed (1):")
+
+      verbose_cfg = Hurui::Config.new(verbose: true)
+      verbose_out = described_class.new(config: verbose_cfg).render(report)
+      expect(verbose_out).to include("Killed (1):")
+      expect(verbose_out).to include("spec/tag_spec.rb[1:1]")
+
+      unresolved_res = Hurui::MutationResult.new(mutation: mutations[2], status: :unresolved, error_message: "No matching spec")
+      unres_rep = Hurui::RunReport.new(results: [results[0], unresolved_res], duration: 0.1)
+      unres_out = described_class.new(config: Hurui::Config.new).render(unres_rep)
+      expect(unres_out).to include("[UNRESOLVED]")
+      expect(unres_out).to include("No matching spec")
     end
 
     it "renders a clear baseline failure report" do
@@ -91,6 +103,12 @@ RSpec.describe "Hurui Reporters" do
       expect(html).to include("33.33%")
       expect(html).not_to include("<script>alert(1)</script>")
       expect(html).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
+      expect(html).to include("data-filter=\"issues\"")
+      expect(html).to include("1 killed mutation(s) omitted")
+      expect(html).not_to include("data-status=\"killed\"")
+
+      html_with_killed = described_class.new(config: Hurui::Config.new(format: :html, include_killed: true)).render(report)
+      expect(html_with_killed).to include("data-status=\"killed\"")
     end
 
     it "renders a dedicated baseline failure banner and counts unresolved mutations in actionable total" do
@@ -118,11 +136,18 @@ RSpec.describe "Hurui Reporters" do
 
       Hurui.register_reporter(:custom_test_fmt, custom_klass)
       begin
-        cfg = Hurui::Config.new(skip_config_file: true, format: :custom_test_fmt)
+        cfg = Hurui::Config.new(format: :custom_test_fmt)
         expect(Hurui::Reporter.fetch(:custom_test_fmt, config: cfg).render(report)).to eq("custom:1/3")
       ensure
-        Hurui::Reporter::Registry.unregister(:custom_test_fmt)
+        Hurui.unregister_reporter(:custom_test_fmt)
       end
+      expect(Hurui.reporters).not_to include(:custom_test_fmt)
+
+      min_rep = Hurui::RunReport.new(results: results, duration: 0.1, min_score: 0.8)
+      expect(min_rep.passed?).to be(false)
+      expect(min_rep.passed?(min_score: 0.3)).to be(true)
+      expect(min_rep.to_h[:summary][:killed]).to eq(1)
+      expect(results.first.to_h[:status]).to eq(:killed)
     end
 
     it "fails when all mutations are unresolved, any error occurred, or fail_fast triggered" do

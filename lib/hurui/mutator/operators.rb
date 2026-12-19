@@ -2,71 +2,87 @@
 
 module Hurui
   class Mutator
-    # Central catalog of built-in mutation operators and profile subsets.
+    # Central catalog of built-in mutation operators, metadata, profile subsets, and custom registry.
     #
     # @api public
     module Operators
-      ALL = %i[
-        method_body_raise
-        method_body_nil
-        statement_deletion
-        boolean_literal
-        logical_operator
-        boolean_operand_promotion
-        ternary_branch
-        conditional_predicate
-        conditional_removal
-        case_when_nil
-        integer_literal
-        float_literal
-        string_literal
-        symbol_literal
-        range_operator
-        array_literal
-        hash_literal
-        return_value_nil
-        return_removal
-        control_flow_removal
-        or_assign_to_assign
-        compound_assignment
-        default_arg_nil
-        rescue_body_raise
-        ensure_removal
-        negation_removal
-        safe_navigation
-        comparison_operator
-        arithmetic_operator
-        binary_operand_promotion
-        method_swap
-        bang_method
-        chain_removal
-        call_to_nil
+      OperatorSpec = Data.define(:name, :description, :light, :safe_syntax, :suggestion_hint)
+
+      CATALOG = [
+        OperatorSpec.new(:method_body_raise, "Replace method body with a probe raise (used by --probe-first)", true, false,
+                         "Ensure tests invoke this method and assert its observable behavior."),
+        OperatorSpec.new(:method_body_nil, "Replace single-statement method body with nil", true, false,
+                         "Assert the concrete return value of %<subject>s on this code path."),
+        OperatorSpec.new(:statement_deletion, "Delete an individual statement from a multi-statement method body", true, false,
+                         "Assert the observable effect or return value produced by this deleted statement."),
+        OperatorSpec.new(:boolean_literal, "Flip true <-> false boolean literals", true, true,
+                         "Add test cases exercising both truthy and falsy outcomes of this condition."),
+        OperatorSpec.new(:logical_operator, "Swap && <-> || and `and` <-> `or`", true, true,
+                         "Add test cases exercising both truthy and falsy outcomes of this condition."),
+        OperatorSpec.new(:boolean_operand_promotion, "Replace logical expression with left or right operand", false, false,
+                         "Add test cases exercising both operands independently in this boolean expression."),
+        OperatorSpec.new(:ternary_branch, "Replace ternary expression with true-branch or false-branch", true, false,
+                         "Add test cases covering both branches of this ternary expression."),
+        OperatorSpec.new(:conditional_predicate, "Force if/unless predicate to true or false", true, false,
+                         "Add test cases exercising both truthy and falsy outcomes of this condition."),
+        OperatorSpec.new(:conditional_removal, "Replace an if-statement without else with nil", true, false,
+                         "Assert the observable effect or return value produced by this deleted statement."),
+        OperatorSpec.new(:case_when_nil, "Replace a case `when` branch body with nil", true, false,
+                         "Add a test matching this `when` branch and asserting its return value or side effect."),
+        OperatorSpec.new(:integer_literal, "Perturb integer literals (0, 1, n+1, n-1)", true, true,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:float_literal, "Perturb float literals (0.0 <-> 1.0)", true, true,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:string_literal, "Replace non-empty string or heredoc contents with empty string", true, true,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:symbol_literal, "Replace symbol literal with :__hurui_mutated__", false, true,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:range_operator, "Swap inclusive (..) <-> exclusive (...) range operators", true, true,
+                         "Add a boundary test verifying whether the upper endpoint of this range is included."),
+        OperatorSpec.new(:array_literal, "Replace non-empty array literal with []", true, false,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:hash_literal, "Replace non-empty hash literal with {}", true, false,
+                         "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
+        OperatorSpec.new(:return_value_nil, "Replace `return expr` with `return nil`", true, false,
+                         "Assert the concrete return value of %<subject>s on this code path."),
+        OperatorSpec.new(:return_removal, "Replace `return expr` with bare `expr`", true, false,
+                         "Assert the concrete return value of %<subject>s on this code path."),
+        OperatorSpec.new(:control_flow_removal, "Replace bare `next` or `break` with nil", true, true,
+                         "Add a loop test verifying early `next`/`break` control flow behavior."),
+        OperatorSpec.new(:or_assign_to_assign, "Replace `||=` with `=`", true, true,
+                         "Add a test where the variable already holds a truthy value before `||=`."),
+        OperatorSpec.new(:compound_assignment, "Swap += / -= / *= / /= compound assignments", true, true,
+                         "Assert the exact numeric result with non-trivial inputs (avoid 0/1 where operators coincide)."),
+        OperatorSpec.new(:default_arg_nil, "Replace optional parameter default value with nil", true, false,
+                         "Add a test calling %<subject>s omitting the optional argument and asserting default behavior."),
+        OperatorSpec.new(:rescue_body_raise, "Replace rescue body with re-raise", true, false,
+                         "Add a test that triggers the rescued exception / ensure cleanup and verifies recovery behavior."),
+        OperatorSpec.new(:ensure_removal, "Replace ensure body with nil", true, false,
+                         "Add a test that triggers the rescued exception / ensure cleanup and verifies recovery behavior."),
+        OperatorSpec.new(:negation_removal, "Remove unary `!` negation", true, false,
+                         "Add test cases exercising both truthy and falsy outcomes of this condition."),
+        OperatorSpec.new(:safe_navigation, "Replace safe navigation `&.` with `.`", true, true,
+                         "Add a test passing nil as the receiver to verify safe navigation (`&.`) does not raise NoMethodError."),
+        OperatorSpec.new(:comparison_operator, "Swap boundary/equality comparison operators (==, !=, <, <=, >, >=, <=>)", true, true,
+                         "Add a boundary-value test where the comparison operands are equal (mutated operator to `%<replacement>s`)."),
+        OperatorSpec.new(:arithmetic_operator, "Swap binary arithmetic operators (+, -, *, /, %, **)", true, true,
+                         "Assert the exact numeric result with non-trivial inputs (avoid 0/1 where operators coincide)."),
+        OperatorSpec.new(:binary_operand_promotion, "Replace arithmetic expression with left or right operand", false, false,
+                         "Assert the exact numeric result with non-trivial inputs where both operands affect the output."),
+        OperatorSpec.new(:method_swap, "Swap semantic Enumerable/Rails method pairs (any?/all?, select/reject, first/last, etc.)", true, true,
+                         "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
+        OperatorSpec.new(:bang_method, "Swap mutating bang methods (sort!, uniq!, etc.) to non-bang equivalents", true, true,
+                         "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
+        OperatorSpec.new(:chain_removal, "Remove chained transformations (compact, uniq, strip, downcase, to_i, etc.)", true, false,
+                         "Add a test with input data where removing or swapping this collection/string transformation changes the output."),
+        OperatorSpec.new(:call_to_nil, "Replace receiver method call with nil", false, false,
+                         "Assert the return value or side effect of this method call.")
       ].freeze
 
-      LIGHT_EXCLUDED = %i[
-        boolean_operand_promotion
-        binary_operand_promotion
-        symbol_literal
-        call_to_nil
-      ].freeze
-
-      SAFE_SYNTAX = %i[
-        boolean_literal
-        integer_literal
-        float_literal
-        string_literal
-        symbol_literal
-        logical_operator
-        comparison_operator
-        arithmetic_operator
-        range_operator
-        method_swap
-        bang_method
-        safe_navigation
-        or_assign_to_assign
-        compound_assignment
-        control_flow_removal
-      ].to_h { |op| [op, true] }.freeze
+      SPECS_BY_NAME = CATALOG.to_h { |spec| [spec.name, spec] }.freeze
+      ALL = CATALOG.map(&:name).freeze
+      LIGHT_EXCLUDED = CATALOG.reject(&:light).map(&:name).freeze
+      SAFE_SYNTAX = CATALOG.select(&:safe_syntax).to_h { |spec| [spec.name, true] }.freeze
 
       COMPARISON_SWAPS = {
         :== => ["!="],
@@ -128,26 +144,40 @@ module Hurui
       SORBET_VALUE_FIRST_METHODS = %i[let cast assert_type! bind must unsafe].freeze
       SORBET_SKIP_ALL_METHODS = %i[absurd reveal_type].freeze
 
+      MUTEX = Mutex.new
+
       class << self
+        def spec_for(name)
+          SPECS_BY_NAME[name.to_sym]
+        end
+
         def names
-          ALL + custom_operators.keys
+          MUTEX.synchronize { (ALL + custom_operators.keys).uniq }
         end
 
         def custom_operators
           @custom_operators ||= {}
         end
 
+        def custom_operator_entries
+          MUTEX.synchronize { custom_operators.dup }
+        end
+
         def register(name, callable = nil, &block)
           op_name = name.to_sym
           handler = callable || block
           raise ConfigurationError, "Custom operator #{op_name} requires a callable or block" unless handler.respond_to?(:call)
+          if ALL.include?(op_name)
+            raise ConfigurationError,
+                  "Cannot override built-in operator '#{op_name}'; register a custom name and disable '#{op_name}' via `disable_operators`"
+          end
 
-          custom_operators[op_name] = handler
+          MUTEX.synchronize { custom_operators[op_name] = handler }
           op_name
         end
 
         def unregister(name)
-          custom_operators.delete(name.to_sym)
+          MUTEX.synchronize { custom_operators.delete(name.to_sym) }
         end
       end
     end

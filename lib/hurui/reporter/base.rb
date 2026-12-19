@@ -23,14 +23,25 @@ module Hurui
         @config = config
       end
 
-      def render(_report)
+      def render(_report, io: nil)
         raise NotImplementedError, "#{self.class}#render must be implemented"
+      end
+
+      # Returns true for machine-readable / structured output formats (e.g. JSON, HTML, GitHub)
+      # whose stdout stream should be kept clean from noisy app logs.
+      def structured?
+        false
+      end
+
+      # Returns true if `--quiet` should suppress stdout output when no `--output` file is set.
+      def quiet_suppressible?
+        !structured?
       end
 
       protected
 
       def notable_results(report)
-        report.survived_results + report.uncovered_results + report.timeout_results + report.error_results
+        report.survived_results + report.uncovered_results + report.timeout_results + report.error_results + report.unresolved_results
       end
 
       def formatted_score(report)

@@ -153,8 +153,8 @@ module Hurui
 
       header = @source.byteslice(subject.start_offset, body_start - subject.start_offset)
       footer = @source.byteslice(body_end, subject.end_offset - body_end)
-      full_def = "#{header}\n#{compiled_body}\n#{footer}"
-      return nil unless Prism.parse_success?(full_def)
+      full_def = join_encoded(header, "\n", compiled_body, "\n", footer)
+      return nil unless Prism.parse_success?(full_def, encoding: full_def.encoding)
 
       orig_def = @source.byteslice(subject.start_offset, subject.end_offset - subject.start_offset)
       CompiledMethod.new(
@@ -199,14 +199,14 @@ module Hurui
         min_id, max_id = mut_ids.minmax
         cond = min_id == max_id ? "$__hurui_m == #{min_id}" : "$__hurui_m && $__hurui_m >= #{min_id} && $__hurui_m <= #{max_id}"
         orig_body = @source.byteslice(body_start, body_end - body_start)
-        return "unless #{cond}\n#{orig_body}\nelse\n#{compiled}\nend"
+        return join_encoded("unless #{cond}\n", orig_body, "\nelse\n", compiled, "\nend")
       end
 
       compiled
     end
 
     def build_statement_switches(body_start, body_end, stmts, by_stmt)
-      body = +""
+      body = String.new(encoding: @source.encoding)
       cursor = body_start
 
       by_stmt.keys.sort.each do |idx|
@@ -216,7 +216,7 @@ module Hurui
         by_stmt[idx].each do |mutation|
           body << "when #{mutation.id} then begin\n"
           body << @source.byteslice(st_s, mutation.offset - st_s)
-          body << mutation.replacement
+          body << encode_fragment(mutation.replacement)
           body << @source.byteslice(mutation.offset + mutation.length, st_e - (mutation.offset + mutation.length))
           body << "\nend\n"
         end
@@ -230,11 +230,11 @@ module Hurui
     end
 
     def wrap_whole_body_switch(body_start, body_end, whole_body, inner_body)
-      wrapped = +"case $__hurui_m\n"
+      wrapped = String.new("case $__hurui_m\n", encoding: @source.encoding)
       whole_body.each do |mutation|
         wrapped << "when #{mutation.id} then begin\n"
         wrapped << @source.byteslice(body_start, mutation.offset - body_start)
-        wrapped << mutation.replacement
+        wrapped << encode_fragment(mutation.replacement)
         wrapped << @source.byteslice(mutation.offset + mutation.length, body_end - (mutation.offset + mutation.length))
         wrapped << "\nend\n"
       end
@@ -244,17 +244,24 @@ module Hurui
       wrapped
     end
 
+    def join_encoded(*parts)
+      out = String.new(encoding: @source.encoding)
+      parts.each { |part| out << encode_fragment(part) }
+      out
+    end
+
+    def encode_fragment(str)
+      str.encoding == @source.encoding ? str : str.encode(@source.encoding)
+    end
+
     def add_fallback(fallbacks, subject, mutation, restore_def: nil)
       def_start = subject.start_offset
       orig_def = @source.byteslice(def_start, subject.end_offset - def_start)
       rel_off = mutation.offset - def_start
       return if rel_off.negative? || (rel_off + mutation.length) > orig_def.bytesize
 
-      mut_def = +""
-      mut_def << orig_def.byteslice(0, rel_off)
-      mut_def << mutation.replacement
-      mut_def << orig_def.byteslice(rel_off + mutation.length, orig_def.bytesize - rel_off - mutation.length)
-      return unless Prism.parse_success?(mut_def)
+      mut_def = SourceSplice.apply(orig_def, rel_off, mutation.length, mutation.replacement)
+      return unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
       fallbacks[mutation.id] = DefFallback.new(
         mutation_id: mutation.id, namespace: subject.namespace, lexical_nesting: subject.lexical_nesting,

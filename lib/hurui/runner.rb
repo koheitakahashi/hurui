@@ -6,39 +6,16 @@ module Hurui
   #
   # @api public
   class Runner
-    PlanContext = Struct.new(
-      :cache, :source_indices, :sources_by_file, :subjects_by_file,
-      :spec_files_by_source, :all_mutations, :unresolved_results,
-      :cached_results, :cached_count, :disabled_count,
-      :cache_keys_by_subject, :uncached_mutations_by_subject, :subject_start_offsets,
-      :subject_id_by_mutation,
-      keyword_init: true
-    )
-
     def initialize(config:, stderr: $stderr, integration: nil)
       @config = config
       @stderr = stderr
       @logger = Logger.new(io: stderr, debug: config.debug?, quiet: config.quiet?)
       @integration = integration
+      @planner = Planner.new(config: config, logger: @logger)
     end
 
     def extract_subjects
-      subjects = []
-      @config.target_files.each do |file|
-        full = @config.resolve_in_root(file)
-        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
-
-        source = File.read(full)
-        index = SourceIndex.new(source)
-        file_ranges = @config.line_ranges[file]
-        SubjectExtractor.extract(file, source, source_index: index, logger: @logger).each do |subj|
-          next unless @config.subject_matches_target?(subj)
-          next unless subject_in_line_ranges?(subj, file_ranges)
-
-          subjects << subj
-        end
-      end
-      subjects
+      @planner.extract_subjects
     end
 
     def call
@@ -46,7 +23,7 @@ module Hurui
       phases = { planning: 0.0, baseline: 0.0, execution: 0.0 }
 
       t0 = now
-      ctx = plan_mutations
+      ctx = @planner.build
       phases[:planning] = now - t0
 
       return build_empty_report(ctx, phases, total_t0) if ctx.all_mutations.empty?
@@ -70,7 +47,8 @@ module Hurui
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
         cached_count: ctx.cached_count,
-        fail_fast_triggered: fail_fast_triggered
+        fail_fast_triggered: fail_fast_triggered,
+        min_score: @config.min_score
       )
     end
 
@@ -80,110 +58,6 @@ module Hurui
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    def subject_in_line_ranges?(subject, line_ranges)
-      return true if line_ranges.nil? || line_ranges.empty?
-
-      line_ranges.any? { |range| range.begin <= subject.end_line && subject.start_line <= range.end }
-    end
-
-    def plan_mutations
-      spec_resolver = SpecResolver.new(@config)
-      cache = @config.incremental? ? Cache.new(dir: @config.cache_dir, config: @config, logger: @logger) : nil
-      ctx = new_plan_context(cache)
-      id_counter = [0]
-
-      @config.target_files.each do |file|
-        plan_file(file, spec_resolver, ctx, id_counter)
-      end
-
-      ctx.subjects_by_file.each_value { |list| list.each(&:strip_ast!) }
-      ctx
-    end
-
-    def new_plan_context(cache)
-      PlanContext.new(
-        cache: cache,
-        source_indices: {},
-        sources_by_file: {},
-        subjects_by_file: {},
-        spec_files_by_source: {},
-        all_mutations: [],
-        unresolved_results: [],
-        cached_results: [],
-        cached_count: 0,
-        disabled_count: 0,
-        cache_keys_by_subject: {},
-        uncached_mutations_by_subject: Hash.new { |hash, key| hash[key] = [] },
-        subject_start_offsets: {},
-        subject_id_by_mutation: {}
-      )
-    end
-
-    def plan_file(file, spec_resolver, ctx, id_counter)
-      full = @config.resolve_in_root(file)
-      raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
-
-      source = File.read(full)
-      index = SourceIndex.new(source)
-      ctx.sources_by_file[file] = source
-      ctx.source_indices[file] = index
-
-      extraction = SubjectExtractor.extract_with_stats(file, source, source_index: index, logger: @logger)
-      ctx.disabled_count += extraction.disabled_count
-      subjects = extraction.subjects.select { |subj| @config.subject_matches_target?(subj) }
-      ctx.subjects_by_file[file] = subjects
-
-      resolved_specs = spec_resolver.resolve(file)
-      ctx.spec_files_by_source[file] = resolved_specs
-      file_line_ranges = @config.line_ranges[file]
-
-      subjects.each do |subject|
-        plan_subject(subject, file, source, index, file_line_ranges, resolved_specs, ctx, id_counter)
-      end
-    end
-
-    def plan_subject(subject, file, source, index, file_line_ranges, resolved_specs, ctx, id_counter)
-      muts = Mutator.generate(
-        subject, source,
-        source_index: index,
-        line_ranges: file_line_ranges,
-        id_counter: id_counter,
-        light: @config.light?,
-        skip_sites: @config.skip_sites,
-        skip_heredoc_literals: @config.skip_heredoc_literals?,
-        probe_first: @config.probe_first?,
-        enable_operators: @config.enable_operators,
-        disable_operators: @config.disable_operators
-      )
-      return if muts.empty?
-
-      if resolved_specs.empty?
-        muts.each do |mutation|
-          ctx.unresolved_results << MutationResult.new(
-            mutation: mutation, status: :unresolved, error_message: "No matching spec file resolved for #{file}"
-          )
-        end
-        return
-      end
-
-      subject_id = [file, subject.name, subject.start_offset]
-      ctx.subject_start_offsets[subject_id] = subject.start_offset
-
-      if ctx.cache
-        key = ctx.cache.subject_key(subject, source, resolved_specs)
-        if (hit = ctx.cache.fetch(key, muts, subject_start_offset: subject.start_offset))
-          ctx.cached_results.concat(hit)
-          ctx.cached_count += hit.length
-          return
-        end
-        ctx.cache_keys_by_subject[subject_id] = key
-      end
-
-      muts.each { |mutation| ctx.subject_id_by_mutation[mutation.id] = subject_id }
-      ctx.all_mutations.concat(muts)
-      ctx.uncached_mutations_by_subject[subject_id] = muts
-    end
-
     def build_empty_report(ctx, phases, total_t0)
       RunReport.new(
         results: ctx.cached_results + ctx.unresolved_results,
@@ -191,7 +65,8 @@ module Hurui
         phases: phases,
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
-        cached_count: ctx.cached_count
+        cached_count: ctx.cached_count,
+        min_score: @config.min_score
       )
     end
 
@@ -199,8 +74,8 @@ module Hurui
       return @integration if @integration
 
       subject_line_ranges = {}
-      ctx.subjects_by_file.each_value do |list|
-        list.each { |subj| subject_line_ranges[subj.name] = subj.line_range }
+      ctx.subjects_by_file.each do |file, list|
+        list.each { |subj| subject_line_ranges[[file, subj.name]] = subj.line_range }
       end
       RspecRunner.new(@config, subject_line_ranges: subject_line_ranges, logger: @logger)
     end
@@ -219,9 +94,10 @@ module Hurui
       phases[:baseline] = now - phase_start
       return nil if baseline_ok
 
-      first_fail = runner.baseline_failures.first
-      err_msg = "Baseline test suite failed (#{runner.baseline_failures.length} failure(s)); " \
-                "first: #{first_fail[:id]} — #{first_fail[:error]}"
+      failures = runner.baseline_failures || []
+      first_fail = failures.first
+      detail = first_fail ? "; first: #{first_fail[:id]} — #{first_fail[:error]}" : ""
+      err_msg = "Baseline test suite failed (#{failures.length} failure(s))#{detail}"
       RunReport.new(
         results: [],
         duration: now - total_t0,
@@ -229,7 +105,8 @@ module Hurui
         source_indices: ctx.source_indices,
         disabled_count: ctx.disabled_count,
         baseline_failed: true,
-        baseline_error: err_msg
+        baseline_error: err_msg,
+        min_score: @config.min_score
       )
     end
 
@@ -262,7 +139,7 @@ module Hurui
 
         pool = WorkerPool.new(
           config: @config,
-          rspec_runner: runner,
+          integration: runner,
           schemata_plan: merged_plan,
           installed_schemata_ids: installed_ids,
           mutations_by_id: mutations_by_id,
@@ -288,13 +165,16 @@ module Hurui
     def persist_cache(ctx, ordered_executed)
       return unless ctx.cache
 
+      stored = false
       ordered_executed.group_by { |res| ctx.subject_id_by_mutation[res.mutation.id] }.each do |subject_id, subj_results|
         key = ctx.cache_keys_by_subject[subject_id]
         expected = ctx.uncached_mutations_by_subject[subject_id]
         next unless key && expected && subj_results.length == expected.length
 
         ctx.cache.store(key, subj_results, subject_start_offset: ctx.subject_start_offsets[subject_id] || 0)
+        stored = true
       end
+      ctx.cache.prune! if stored
     end
 
     def build_merged_schemata_plan(sources_by_file, subjects_by_file, all_mutations)
@@ -346,12 +226,13 @@ module Hurui
 
         surviving_probes = {}
         probe_results.each do |res|
-          surviving_probes[res.mutation.subject_name] = res.mutation.id if res.survived? || res.uncovered?
+          key = [res.mutation.file_path, res.mutation.subject_name]
+          surviving_probes[key] = res.mutation.id if res.survived? || res.uncovered?
         end
 
         to_run = []
         regular.each do |mutation|
-          if (probe_id = surviving_probes[mutation.subject_name])
+          if (probe_id = surviving_probes[[mutation.file_path, mutation.subject_name]])
             res = MutationResult.new(mutation: mutation, status: :survived, implied_by: probe_id)
             implied << res
             pool.record_survived!

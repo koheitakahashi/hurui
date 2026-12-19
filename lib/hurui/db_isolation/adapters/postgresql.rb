@@ -13,7 +13,7 @@ module Hurui
           source_db = cfg[:database].to_s
           return nil if source_db.empty?
 
-          slot_configs = { 0 => cfg }
+          slot_configs = {}
           cloned = []
           DbIsolation.before_fork(logger: logger)
 
@@ -21,7 +21,7 @@ module Hurui
             conn = connect_maintenance_db(cfg, maintenance_db)
             terminate_backends(conn, source_db, logger: logger)
 
-            (1...worker_count).each do |slot|
+            worker_count.times do |slot|
               clone_db = DbIsolation.truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 63)
               conn.execute(%(DROP DATABASE IF EXISTS "#{ident(clone_db)}"))
               conn.execute(%(CREATE DATABASE "#{ident(clone_db)}" WITH TEMPLATE "#{ident(source_db)}"))

@@ -16,11 +16,7 @@ module Hurui
     :whole_body
   ) do
     def apply_to(source)
-      out = String.new(capacity: source.bytesize - length + replacement.bytesize, encoding: source.encoding)
-      out << source.byteslice(0, offset)
-      out << replacement
-      out << source.byteslice(offset + length, source.bytesize - offset - length)
-      out
+      SourceSplice.apply(source, offset, length, replacement)
     end
 
     def diff(source_index)

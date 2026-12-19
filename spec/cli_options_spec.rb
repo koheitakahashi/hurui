@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "fileutils"
+require "json"
 require "stringio"
 require "tmpdir"
 
@@ -87,6 +88,21 @@ RSpec.describe Hurui::CLI do
         expect(described_class.new(%w[cache clear -c custom.yml], stdout: out_cfg).run).to eq(0)
         expect(out_cfg.string).to include("Cleared 1 cached file(s) from tmp/yaml_cache")
         expect(Dir.glob("tmp/yaml_cache/*.json")).to be_empty
+
+        FileUtils.mkdir_p("tmp/prune_cache")
+        3.times do |idx|
+          path = "tmp/prune_cache/entry_#{idx}.json"
+          File.write(path, "{}")
+          File.utime(Time.now - (100 - idx), Time.now - (100 - idx), path)
+        end
+        out_prune = StringIO.new
+        expect(described_class.new(%w[cache prune --cache-dir tmp/prune_cache --max-entries 1], stdout: out_prune).run).to eq(0)
+        expect(out_prune.string).to include("Pruned 2 cached file(s)")
+        expect(Dir.glob("tmp/prune_cache/*.json")).to eq(["tmp/prune_cache/entry_2.json"])
+
+        err_prune_zero = StringIO.new
+        expect(described_class.new(%w[cache prune --cache-dir tmp/prune_cache --max-entries 0], stderr: err_prune_zero).run).to eq(2)
+        expect(err_prune_zero.string).to include("Invalid max_entries")
       end
     end
   end
@@ -175,5 +191,74 @@ RSpec.describe Hurui::CLI do
     err4 = StringIO.new
     expect(described_class.new(["run", "--config", "nonexistent_hurui.yml", "lib/hurui.rb"], stderr: err4).run).to eq(2)
     expect(err4.string).to include("Config file not found")
+  end
+
+  it "lists operators via `hurui operators`, supports `hurui help <subcmd>`, leading flags, and command typo hints" do
+    out_ops = StringIO.new
+    expect(described_class.new(%w[operators --format json], stdout: out_ops).run).to eq(0)
+    parsed_ops = JSON.parse(out_ops.string)
+    expect(parsed_ops.map { |entry| entry["name"] }).to include("comparison_operator", "call_to_nil")
+
+    out_light = StringIO.new
+    expect(described_class.new(%w[operators --light --format json], stdout: out_light).run).to eq(0)
+    light_names = JSON.parse(out_light.string).map { |entry| entry["name"] }
+    expect(light_names).to include("comparison_operator")
+    expect(light_names).not_to include("call_to_nil")
+
+    out_help_init = StringIO.new
+    expect(described_class.new(%w[help init], stdout: out_help_init).run).to eq(0)
+    expect(out_help_init.string).to include("Usage: hurui init")
+
+    out_help_ops = StringIO.new
+    expect(described_class.new(%w[help operators], stdout: out_help_ops).run).to eq(0)
+    expect(out_help_ops.string).to include("Usage: hurui operators")
+
+    err_typo = StringIO.new
+    expect(described_class.new(%w[rnu lib/hurui.rb], stderr: err_typo).run).to eq(2)
+    expect(err_typo.string).to include("did you mean command 'run'?")
+  end
+
+  it "supports multi-format reporting via repeatable -f FMT[:FILE]" do
+    Dir.mktmpdir do |dir|
+      Dir.chdir(dir) do
+        FileUtils.mkdir_p("lib")
+        File.write("lib/empty.rb", "class Empty; end\n")
+
+        out = StringIO.new
+        status = described_class.new(
+          %w[run lib/empty.rb -f text -f json:tmp/report.json -f html:tmp/report.html --no-progress],
+          stdout: out
+        ).run
+        expect(status).to eq(0)
+        expect(out.string).to include("Hurui v#{Hurui::VERSION}")
+        expect(out.string).to include("Wrote json report to tmp/report.json")
+        expect(File.exist?("tmp/report.json")).to be(true)
+        expect(File.exist?("tmp/report.html")).to be(true)
+
+        out_json = StringIO.new
+        err_json = StringIO.new
+        st_json = described_class.new(
+          %w[run lib/empty.rb -f json -f html:tmp/report2.html --no-progress],
+          stdout: out_json,
+          stderr: err_json
+        ).run
+        expect(st_json).to eq(0)
+        expect { JSON.parse(out_json.string) }.not_to raise_error
+        expect(err_json.string).to include("Wrote html report to tmp/report2.html")
+
+        File.write(".hurui.yml", "formats:\n  - html:tmp/from_yaml.html\n")
+        out_ops_yml = StringIO.new
+        expect(described_class.new(%w[operators --format json], stdout: out_ops_yml).run).to eq(0)
+        expect { JSON.parse(out_ops_yml.string) }.not_to raise_error
+
+        out_subj_file = StringIO.new
+        expect(described_class.new(%w[subjects -f json:tmp/subjects.json lib/empty.rb], stdout: out_subj_file).run).to eq(0)
+        expect(File.exist?("tmp/subjects.json")).to be(true)
+
+        out_help_leading = StringIO.new
+        expect(described_class.new(%w[-c .hurui.yml help init], stdout: out_help_leading).run).to eq(0)
+        expect(out_help_leading.string).to include("Usage: hurui init")
+      end
+    end
   end
 end

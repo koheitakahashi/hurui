@@ -7,4 +7,9 @@ require "rubocop/rake_task"
 RSpec::Core::RakeTask.new(:spec)
 RuboCop::RakeTask.new(:rubocop)
 
-task default: %i[spec rubocop]
+desc "Validate RBS type signatures under sig/"
+task :rbs do
+  sh "bundle", "exec", "rbs", "-I", "sig", "validate"
+end
+
+task default: %i[spec rubocop rbs]

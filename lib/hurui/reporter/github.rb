@@ -8,7 +8,10 @@ module Hurui
     #
     # @api public
     class Github < Base
-      def render(report)
+      def structured? = true
+
+      def render(report, io: nil)
+        _ = io
         lines = []
 
         if report.baseline_failed
@@ -51,7 +54,7 @@ module Hurui
         if (diff = diff_for(mutation, report))
           parts << diff
         end
-        parts << "Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout?)
+        parts << "Error: #{res.error_message}" if res.error_message && (res.error? || res.timeout? || res.unresolved?)
         if (suggestion = suggestion_for(res))
           parts << "Suggestion:\n#{suggestion}"
         end

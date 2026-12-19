@@ -148,7 +148,7 @@ module Hurui
     end
 
     def collect_fallback_lines(found, abs_file, file_map, mutation, allowed_set)
-      subj_range = @subject_line_ranges[mutation.subject_name]
+      subj_range = @subject_line_ranges[[mutation.file_path, mutation.subject_name]] || @subject_line_ranges[mutation.subject_name]
       return unless subj_range
 
       if mutation.line == subj_range.begin

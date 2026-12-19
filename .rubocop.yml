@@ -32,7 +32,6 @@ Metrics/MethodLength:
   Max: 45
   Exclude:
     - "lib/hurui/reporter/html.rb"
-    - "lib/hurui/cli.rb"
 
 Metrics/ClassLength:
   Max: 350
@@ -44,7 +43,6 @@ Metrics/AbcSize:
   Max: 55
   Exclude:
     - "lib/hurui/reporter/html.rb"
-    - "lib/hurui/cli.rb"
 
 Metrics/CyclomaticComplexity:
   Max: 16

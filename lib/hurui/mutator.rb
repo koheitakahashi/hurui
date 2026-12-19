@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "prism"
+require_relative "mutator/context"
 require_relative "mutator/operators"
 require_relative "mutator/visitor"
 
@@ -85,7 +86,7 @@ module Hurui
       @line_ranges = line_ranges
       @id_counter = id_counter || [0]
       @light = light
-      @skip_sites = skip_sites.to_h { |site| [site.to_s, true] }
+      @skip_sites = skip_sites.to_h { |site| [site.to_sym, true] }
       @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @enabled_set = build_enabled_set(enable_operators)
@@ -101,7 +102,7 @@ module Hurui
 
     def light? = @light
     def thorough? = !@light
-    def skip_site?(name) = @skip_sites.key?(name)
+    def skip_site?(name) = @skip_sites.key?(name.to_sym)
     def skip_heredoc_literals? = @skip_heredoc_literals
 
     def operator_enabled?(operator)
@@ -180,15 +181,11 @@ module Hurui
       return true if !@may_contain_heredoc && SAFE_SYNTAX_OPERATORS.key?(operator)
 
       @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
-      rel_off = offset - @def_start
-      mut_def = +""
-      mut_def << @def_slice.byteslice(0, rel_off)
-      mut_def << replacement
-      mut_def << @def_slice.byteslice(rel_off + length, @def_slice.bytesize - rel_off - length)
+      mut_def = SourceSplice.apply(@def_slice, offset - @def_start, length, replacement)
 
       body_hash = mut_def.hash
       return false if @seen_bodies[body_hash] == mut_def
-      return false unless Prism.parse_success?(mut_def)
+      return false unless Prism.parse_success?(mut_def, encoding: mut_def.encoding)
 
       @seen_bodies[body_hash] = mut_def
       true
@@ -229,10 +226,11 @@ module Hurui
     end
 
     def run_custom_operators(def_node)
-      Operators.custom_operators.each do |op_name, handler|
+      Operators.custom_operator_entries.each do |op_name, handler|
         next unless operator_enabled?(op_name)
 
-        handler.call(def_node, self)
+        context = Context.new(mutator: self, subject: @subject, source: @source, operator: op_name)
+        handler.call(def_node, context)
       end
     end
   end

@@ -31,5 +31,22 @@ module Hurui
     def timeout? = status == :timeout
     def error? = status == :error
     def unresolved? = status == :unresolved
+
+    def to_h
+      {
+        id: mutation.id,
+        subject: mutation.subject_name,
+        operator: mutation.operator,
+        file: mutation.file_path,
+        line: mutation.line,
+        end_line: mutation.end_line,
+        status: status,
+        duration: duration,
+        killing_test: killing_test,
+        examples_run: examples_run,
+        error_message: error_message,
+        implied_by: implied_by
+      }
+    end
   end
 end

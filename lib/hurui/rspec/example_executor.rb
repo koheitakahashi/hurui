@@ -30,14 +30,18 @@ module Hurui
 
       attr_reader :null_reporter
 
-      def initialize
+      def initialize(logger: nil)
         @null_reporter = NullReporter.new
         @active_context_stack = []
+        @logger = logger
       end
 
       def run_before_suite_hooks!
         cfg = RSpec.configuration
-        return unless cfg.respond_to?(:run_suite_hooks, true)
+        unless cfg.respond_to?(:run_suite_hooks, true)
+          @logger&.warn("RSpec.configuration#run_suite_hooks not found; before(:suite) hooks may be skipped on this rspec-core version.")
+          return
+        end
 
         before_hooks = cfg.instance_variable_get(:@before_suite_hooks)
         return if before_hooks.nil? || before_hooks.empty?

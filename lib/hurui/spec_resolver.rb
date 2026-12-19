@@ -170,21 +170,8 @@ module Hurui
       File.fnmatch?(@config.spec_pattern, path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
     end
 
-    def resolve_in_root(path)
-      return path if @root.nil? || File.absolute_path?(path)
-
-      File.join(@root, path)
-    end
-
-    def relative_to_root(path)
-      return normalize(path) if @root.nil?
-
-      prefix = "#{@root.chomp("/")}/"
-      normalize(path.delete_prefix(prefix))
-    end
-
-    def normalize(path)
-      path.to_s.delete_prefix("./")
-    end
+    def resolve_in_root(path) = PathUtils.resolve_in_root(path, root: @root)
+    def relative_to_root(path) = PathUtils.relative_to_root(path, root: @root)
+    def normalize(path) = PathUtils.normalize(path)
   end
 end

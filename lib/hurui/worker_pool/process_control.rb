@@ -9,10 +9,7 @@ module Hurui
       private
 
       def ensure_fork_supported!
-        return if Process.respond_to?(:fork)
-
-        raise UnsupportedPlatformError,
-              "Hurui requires POSIX Process.fork (Linux/macOS); current platform (#{RUBY_PLATFORM}) is not supported."
+        Platform.ensure_fork_supported!
       end
 
       def close_inherited_pipes(p_read, p_write)

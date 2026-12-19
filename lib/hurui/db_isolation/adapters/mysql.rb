@@ -15,7 +15,7 @@ module Hurui
           source_db = cfg[:database].to_s
           return nil if source_db.empty?
 
-          slot_configs = { 0 => cfg }
+          slot_configs = {}
           cloned = []
 
           begin
@@ -23,7 +23,7 @@ module Hurui
             src_q = ident(source_db)
             snapshot = capture_schema(conn, src_q)
 
-            (1...worker_count).each do |slot|
+            worker_count.times do |slot|
               clone_db = DbIsolation.truncate_db_name("#{source_db}_h_#{token}_w#{slot}", 64)
               clone_single_db(conn, src_q, clone_db, snapshot, cloned)
               slot_configs[slot] = cfg.merge(database: clone_db)

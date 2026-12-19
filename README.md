@@ -73,8 +73,11 @@ end
 
 - **Ruby**: `>= 3.3.0` (uses the official `prism` parser).
 - **OS**: Linux and macOS (requires POSIX `fork` and process groups; Windows is not supported).
-- **Test Framework**: RSpec (`rspec-core` / `rspec-rails`). Minitest is not currently supported.
+- **Test Framework**: RSpec (`rspec-core` `>= 3.12, < 4.0` / `rspec-rails`). Minitest is not currently supported.
+- **Sorbet**: Tested with `sorbet-runtime` `~> 0.5`.
 - **Method Scope**: Targets statically defined `def` methods (instance, singleton, `module_function`, and `ActiveSupport::Concern` `class_methods`). Dynamically generated `define_method` bodies are skipped.
+- **Incremental Cache Scope**: `--incremental` hashes each method body, its resolved spec files, preload file, and active config/plugins. Edits to collaborator classes, shared helpers (`spec/support/**`), or factories do not automatically invalidate cached verdicts — run `hurui cache clear` when changing shared test infrastructure.
+- **Process Isolation for Programmatic Runs**: `Hurui::RspecRunner` loads specs into the current Ruby process's `RSpec.world` and uses `$__hurui_m` during execution; for repeated runs across different spec suites, invoke via CLI or `Hurui::RakeTask` (which spawns an isolated Ruby subprocess by default).
 
 ## Usage
 
@@ -98,22 +101,27 @@ bundle exec hurui run app/models/order.rb --target 'Order#total' --target 'Order
 # Explicit specs (e.g. non-matching spec names / request specs)
 bundle exec hurui run app/models/order.rb --spec spec/models/order_spec.rb,spec/requests/checkout_spec.rb
 
-# Operator filtering + test suggestions + self-contained HTML report
-bundle exec hurui run app/services/billing.rb --disable-operators symbol_literal,call_to_nil --suggest-tests --format html --output tmp/hurui.html
+# Operator filtering + multi-format reporting (text to stdout + HTML/JSON to files)
+bundle exec hurui run app/services/billing.rb --disable-operators symbol_literal,call_to_nil --suggest-tests -f text -f html:tmp/hurui.html -f json:tmp/hurui.json
 
-# Incremental caching, cache cleanup & CI score gate
+# Load custom reporters/operators via --require before config validation
+bundle exec hurui run app/models/order.rb -r ./config/hurui_plugins.rb --format custom
+
+# Incremental caching, cache cleanup/pruning & CI score gate
 bundle exec hurui run app/services --incremental --min-score 0.85
 bundle exec hurui cache clear
+bundle exec hurui cache prune --max-entries 1000
 
-# List extracted subjects
+# Inspect extracted subjects & available mutation operators
 bundle exec hurui subjects app/models/order.rb
+bundle exec hurui operators --light
 ```
 
 ### Exit Codes & Score Calculation
 
-- **`0`**: Passed (`score >= min_score`, no baseline failure, no execution errors, no fail-fast stop, and at least one evaluated mutation if any were generated).
+- **`0`**: Passed (`score >= min_score`, no baseline failure, no execution errors, no fail-fast stop, and at least one evaluated mutation if any were generated; `--since` or `--exclude` matching 0 files also exits `0`).
 - **`1`**: Failed (score below `min_score`, baseline failed, `--fail-fast` triggered, execution error(s), or all mutations unresolved).
-- **`2`**: CLI usage, invalid option, configuration, or environment error.
+- **`2`**: CLI usage, invalid option, configuration, missing file, existing `init` file (without `--force`), or environment error.
 - **`130`**: Interrupted (`SIGINT` / Ctrl-C).
 
 Mutation score is `killed / (killed + survived + uncovered)`. If mutations exist but none could be evaluated (e.g. all `unresolved` or `error`), score is `0.00%` and the run exits `1`.
@@ -121,22 +129,29 @@ Mutation score is `killed / (killed + survived + uncovered)`. If mutations exist
 ### Ruby API & Rake Integration
 
 ```ruby
-# Programmatic execution
+# Pure programmatic execution (Config.new does not implicitly read .hurui.yml)
 report = Hurui.run(
-  target_files: ["app/models/order.rb"],
+  "app/models/order.rb",
   min_score: 0.85,
   disable_operators: [:symbol_literal]
 )
-puts format("Score: %.2f%% (%s)", report.score * 100, report.passed?(min_score: 0.85) ? "PASS" : "FAIL")
+puts format("Score: %.2f%% (%s)", report.score * 100, report.passed? ? "PASS" : "FAIL")
 
-# Custom reporter & operator registration
+# Load .hurui.yml explicitly and derive an immutable config with overrides
+config = Hurui::Config.load(min_score: 0.85).with(profile: :light)
+report = Hurui.run(config, target_files: ["app/models/order.rb"])
+
+# Custom reporter & operator registration (loadable via `-r` or YAML `require:`)
 class MyReporter < Hurui::Reporter::Base
-  def render(report) = "score=#{report.score}\n"
+  def structured? = true
+  def render(report, io: nil) = "score=#{report.score}\n"
 end
 Hurui.register_reporter(:custom, MyReporter)
-Hurui.register_operator(:my_op) { |def_node, mutator| ... }
+Hurui.register_operator(:my_op) do |def_node, ctx|
+  ctx.emit_node(def_node.body, "nil", whole_body: true) if def_node.body
+end
 
-# Rakefile integration
+# Rakefile integration (spawns an isolated Ruby subprocess by default)
 require "hurui/rake_task"
 Hurui::RakeTask.new(:hurui) do |t|
   t.options = ["--since", "origin/main", "--min-score", "0.85"]
@@ -165,13 +180,17 @@ Run `bundle exec hurui init` to create `.hurui.yml` (or place it at `config/huru
 ```yaml
 profile: default            # default | light
 format: text                # text | json | html | github (or custom registered format)
+# formats:                  # optional multi-format output (overrides `format`)
+#   - text
+#   - html:tmp/hurui.html
 min_score: 0.0              # 0.0..1.0; exit 1 if score is below threshold
 jobs: null                  # default: auto-detected CPU performance cores
+require: []                 # plugin Ruby files or gems loaded before validation
 skip_uncovered: true        # mark uncovered lines without executing specs
 skip_heredoc_literals: false
 skip_sites: []              # logging, debug_output, error_messages, requires
-enable_operators: []        # optional allowlist of operator names (see Hurui.operators)
-disable_operators: []       # optional denylist of operator names
+enable_operators: []        # optional allowlist of operator names (see `hurui operators`)
+disable_operators: []       # optional denylist of operator names (additive with CLI)
 exclude: []                 # globs or directory prefixes to skip (e.g. app/models/legacy/**)
 probe_first: false          # run method-body raise probe to skip untested methods
 stop_on_kill: true          # stop on first failing example per mutation
@@ -193,46 +212,48 @@ spec_mappings:
 | Flag | Description |
 | --- | --- |
 | `-c, --config FILE` | Path to a custom YAML configuration file (default: `.hurui.yml` or `config/hurui.yml`) |
+| `-r, --require PATH` | Require a Ruby file or gem before config validation (for custom reporters/operators; repeatable) |
 | `-j, --jobs N` | Number of persistent Zygote workers (default: auto P-cores) |
 | `--profile default\|light` / `--light` | Operator profile (`default` is thorough; `--light` skips operand promotion, symbol-to-nil, and call-to-nil for faster low-noise runs) |
 | `--enable-operators LIST` / `--disable-operators LIST` | Fine-grained operator allowlist/denylist (comma-separated; repeatable) |
-| `--since REF` | Mutate only lines changed since Git `REF` using merge-base + untracked files (e.g. `origin/main`) |
+| `--since REF` / `--git-exclude PREFIXES` | Mutate only lines changed since Git `REF` using merge-base + untracked files (e.g. `origin/main`) |
 | `--exclude PATTERNS` | Exclude matching file globs or directory prefixes (comma-separated; repeatable; additive with YAML) |
 | `--target EXPR` | Filter subjects (`Foo#bar`, `Foo.`, `Foo*`, `source:glob`; repeatable) |
 | `--spec FILES` / `--spec-dir DIR` / `--spec-pattern GLOB` | Explicit or filtered RSpec files |
 | `--[no-]fallback-full-suite` | Fall back to `spec/**/*_spec.rb` when spec auto-resolution finds no match |
 | `--skip-sites LIST` | Skip noisy mutation sites (`logging,debug_output,error_messages,requires`; repeatable) |
 | `--[no-]skip-heredoc-literals` | Skip string mutations inside heredocs |
-| `-f, --format FMT` / `--output FILE` | Report format (`text`, `json`, `html`, `github`, or custom) and output path (creates parent dirs) |
+| `-f, --format FMT[:FILE]` / `--output FILE` | Report format (`text`, `json`, `html`, `github`, or custom; repeatable with `FMT:FILE`) and output path |
 | `--min-score FLOAT` / `--fail-fast [N]` | CI quality gate and early-stop controls (`--fail-fast` exits `1` when triggered) |
 | `--[no-]incremental` / `--cache-dir DIR` / `--[no-]probe-first` | Digest caching (relative-offset safe) and untested-method short-circuiting |
+| `--[no-]baseline` | Run baseline check, per-example coverage collection, and timing before mutating (default: on) |
 | `-t, --timeout SEC` / `--timeout-factor K` | Fixed or adaptive per-mutation process-group timeout |
 | `--preload FILE` / `--no-preload` | Preload helper before forking (auto-detects `rails_helper` / `spec_helper`) |
-| `--[no-]copy-worker-databases` | Enable or disable automatic per-worker database cloning |
+| `--[no-]copy-worker-databases` / `--pg-maintenance-db` / `--sqlite-tmp-dir` | Automatic per-worker database cloning controls |
 | `--[no-]suggest-tests` / `--[no-]color` / `--[no-]progress` | Targeted RSpec hints, ANSI coloring (respects `NO_COLOR`), and progress bar |
-| `--[no-]include-killed` / `--[no-]debug` / `-q, --[no-]quiet` | Include killed mutations in JSON, emit worker debug logs, or quiet output |
+| `--[no-]include-killed` (`-v`) / `--[no-]debug` / `-q, --[no-]quiet` | Include killed mutations in text/JSON/HTML, emit debug logs & backtraces, or quiet output |
 
 ## Database Isolation Prerequisites (Rails / ActiveRecord)
 
-When `-j > 1` and `copy_worker_databases: true` (the default), `hurui` automatically provisions an isolated test database per worker and cleans it up on exit:
+When `-j > 1` and `copy_worker_databases: true` (the default), `hurui` clones an isolated test database for **every** worker slot (`0..N-1`) so the primary test database is never mutated or altered during a run, and cleans up all clones on exit:
 
 - **SQLite**: Checkpoints WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies the test DB file into an isolated temp directory per worker (works with Rails engines / dummy apps).
-- **PostgreSQL**: Clones the test database via `CREATE DATABASE ... TEMPLATE ...` and drops clones via `DROP DATABASE ... WITH (FORCE)`. Requires the test DB user to have **`CREATEDB`** privilege.
-- **MySQL (`mysql2` / `trilogy`)**: Clones table schemas and migration metadata per worker and drops clones on exit. Requires the test DB user to have **`CREATE`** and **`DROP`** database privileges.
-- **Pre-provisioned DBs (`TEST_ENV_NUMBER`)**: If your CI already provisions per-worker databases (e.g. `parallel_tests`), pass `--no-copy-worker-databases` or configure `database.yml` with `TEST_ENV_NUMBER`; `hurui` sets `TEST_ENV_NUMBER` per worker slot automatically.
+- **PostgreSQL**: Terminates active sessions on the template test DB (`pg_terminate_backend`), clones via `CREATE DATABASE ... TEMPLATE ...`, and drops clones via `DROP DATABASE ... WITH (FORCE)`. Requires the test DB user to have **`CREATEDB`** privilege.
+- **MySQL (`mysql2` / `trilogy`)**: Clones table schemas, views, and existing rows per worker and drops clones on exit. Requires the test DB user to have **`CREATE`** and **`DROP`** database privileges. Note: MySQL triggers, stored routines, and events are not cloned; for large pre-seeded databases or multi-DB apps, prefer `TEST_ENV_NUMBER`.
+- **Pre-provisioned / Multi-DB (`TEST_ENV_NUMBER`)**: If your app uses multiple ActiveRecord databases or your CI already provisions per-worker databases (e.g. `parallel_tests`), configure `database.yml` with `TEST_ENV_NUMBER` (or pass `--no-copy-worker-databases`); `hurui` sets `TEST_ENV_NUMBER` per worker slot automatically.
 
 ## Disabling Specific Methods or Operators
 
-Add `# hurui:disable` on the `def` line, above the `def` (including above a Sorbet `sig { ... }` block), wrap a block with `# hurui:disable` / `# hurui:enable`, or disable specific operators (`# evilution:disable` is also recognized for zero-friction migration):
+Add `# hurui:disable` on the `def` line, above the `def` (including above a Sorbet `sig { ... }` block), wrap a block with `# hurui:disable` / `# hurui:enable`, or disable specific operators (`# evilution:disable` is also recognized for zero-friction migration). Use `-- reason` to attach an explanation; mistyped operator names emit a warning rather than silently disabling the whole method:
 
 ```ruby
-# hurui:disable
+# hurui:disable -- diagnostic helper only
 sig { void }
 def debug_dump
   puts inspect
 end
 
-# hurui:disable string_literal, comparison_operator
+# hurui:disable string_literal, comparison_operator -- intentional boundary formatting
 def formatted_threshold(n)
   n >= 10 ? "high" : "low"
 end
@@ -241,8 +262,7 @@ end
 ## Development
 
 ```bash
-bundle exec rspec
-bundle exec rubocop
+bundle exec rake        # runs rspec, rubocop, and rbs validate
 ```
 
 ## License
