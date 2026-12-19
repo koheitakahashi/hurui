@@ -1,0 +1,48 @@
+name: Hurui Mutation Testing
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    name: Hurui dogfooding
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      - name: Run Hurui on PR diff
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git rev-parse --verify --quiet "origin/${BASE_REF}" >/dev/null; then
+            TARGET_REF="origin/${BASE_REF}"
+          else
+            TARGET_REF="${BASE_SHA}"
+          fi
+          bundle exec hurui run --since "${TARGET_REF}" --format github
+
+      - name: Run Hurui on core files
+        if: github.event_name == 'workflow_dispatch'
+        run: bundle exec hurui run lib/hurui/source/index.rb lib/hurui/config.rb --format github
