@@ -41,7 +41,7 @@ jobs:
           else
             TARGET_REF="${BASE_SHA}"
           fi
-          bundle exec hurui run --since "${TARGET_REF}" --format github
+          bundle exec hurui run lib --since "${TARGET_REF}" --format github
 
       - name: Run Hurui on core files
         if: github.event_name == 'workflow_dispatch'

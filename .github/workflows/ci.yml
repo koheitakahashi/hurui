@@ -47,7 +47,7 @@ jobs:
         run: bundle exec rake rbs rbs:test
 
       - name: Verify gem build and installed smoke test
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] installs the locally built gem into a temp dir with --local --ignore-dependencies
           TMP_GEM_HOME=$(mktemp -d)
           trap 'rm -rf "$TMP_GEM_HOME"' EXIT
           gem build hurui.gemspec -o "$TMP_GEM_HOME/hurui.gem"
