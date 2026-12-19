@@ -100,13 +100,14 @@ module Hurui
         pid = fork_baseline_child(r_io, w_io, target_files)
         w_io.close
         payload = read_baseline_payload_with_timeout(r_io, pid)
+        child_status = reap_baseline_status(pid) if payload.nil?
         @coverage.suspend!
 
-        apply_baseline_payload(payload)
+        apply_baseline_payload(payload, child_status: child_status)
       ensure
         r_io.close if r_io && !r_io.closed?
         w_io.close if w_io && !w_io.closed?
-        reap_or_kill_child(pid) if pid
+        reap_or_kill_child(pid) if pid && !child_status
       end
 
       def run_baseline(target_files:) # rubocop:disable Naming/PredicateMethod
@@ -287,9 +288,18 @@ module Hurui
         end
       end
 
-      def apply_baseline_payload(payload)
+      def reap_baseline_status(pid)
+        return nil unless pid
+
+        _, status = Process.waitpid2(pid)
+        status
+      rescue Errno::ECHILD
+        nil
+      end
+
+      def apply_baseline_payload(payload, child_status: nil)
         unless payload
-          @baseline_failures = [{ id: "baseline", error: "Baseline child process exited unexpectedly" }]
+          @baseline_failures = [{ id: "baseline", error: baseline_exit_error_message(child_status) }]
           return false
         end
 
@@ -298,6 +308,17 @@ module Hurui
         @example_durations = payload[:example_durations]
         @coverage.import_state!(payload)
         payload[:ok]
+      end
+
+      def baseline_exit_error_message(child_status)
+        sig = child_status&.termsig
+        if sig && sig == Signal.list["ABRT"] && RUBY_PLATFORM.include?("darwin")
+          return "Baseline child process aborted with SIGABRT on macOS (likely Objective-C fork safety). " \
+                 "Try running with OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES."
+        end
+        return "Baseline child process terminated by signal #{sig}" if sig
+
+        "Baseline child process exited unexpectedly"
       end
 
       def run_candidate_list(indices, mutation, schemata_active, probe_on_kill, state, started_at)
@@ -309,9 +330,13 @@ module Hurui
 
           return result_hash(:transient_error, started_at, examples_run: state[:examples_run], error_message: "#{exc.class}: #{exc.message}") if @isolation.transient_error?(exc)
 
-          if probe_on_kill && schemata_active && !probe_clean?(entry)
-            return result_hash(:poisoned, started_at, examples_run: state[:examples_run],
-                                                      error_message: "Worker state poisoned (probe failed on #{entry.id})")
+          if probe_on_kill && schemata_active
+            probe_ok, probe_exc = probe_clean_result(entry)
+            unless probe_ok
+              detail = probe_exc ? ": #{probe_exc.class}: #{probe_exc.message}" : ""
+              return result_hash(:poisoned, started_at, examples_run: state[:examples_run],
+                                                        error_message: "Worker state poisoned (probe failed on #{entry.id}#{detail})")
+            end
           end
 
           record_killer(mutation.subject_name, mutation.line, idx)
@@ -364,10 +389,13 @@ module Hurui
       end
 
       def probe_clean?(entry)
+        probe_clean_result(entry).first
+      end
+
+      def probe_clean_result(entry)
         prev = $__hurui_m
         $__hurui_m = 0
-        passed, = @executor.run_example(entry)
-        passed
+        @executor.run_example(entry)
       ensure
         $__hurui_m = prev
       end

@@ -98,7 +98,7 @@ module Hurui
       def run_dispatch_loop(mutations, &)
         worker_count = @workers.length
         max_batch = compute_max_batch_size(mutations.length, worker_count)
-        queue = order_for_locality(mutations).map { |mutation| [mutation.id, 1, false] }
+        queue = order_for_locality(mutations).map { |mutation| [mutation.id, 1, false, nil, false] }
         results_by_id = {}
 
         until queue.empty? && @workers.none?(&:busy)
@@ -123,7 +123,9 @@ module Hurui
           break if queue.empty?
           next if worker.busy
 
-          batch = dequeue_batch(queue, max_batch, worker_count)
+          batch = dequeue_batch(queue, max_batch, worker_count, worker.slot)
+          next if batch.empty?
+
           dispatch(worker, batch, queue)
         end
       end
@@ -191,15 +193,23 @@ module Hurui
       # cannot stall a worker for 16x timeout_sec before splitting and retrying individually.
       def batch_timeout_for(count) = @timeout_sec * count.clamp(1, 3)
 
-      def dequeue_batch(queue, max_size, worker_count)
-        first = queue.shift
+      def dequeue_batch(queue, max_size, worker_count, worker_slot)
+        index = queue.index { |item| item[3] == worker_slot } || queue.index { |item| item[3].nil? }
+        return [] unless index
+
+        first = queue.delete_at(index)
         return [first] if first[2] || max_size <= 1
 
         guided = ((queue.length + 1).to_f / [worker_count * 2, 1].max).ceil
         target_size = guided.clamp(1, max_size)
 
         batch = [first]
-        batch << queue.shift while batch.length < target_size && !queue.empty? && !queue.first[2]
+        while batch.length < target_size
+          next_idx = queue.index { |item| !item[2] && item[3].nil? }
+          break unless next_idx
+
+          batch << queue.delete_at(next_idx)
+        end
         batch
       end
 
@@ -210,7 +220,7 @@ module Hurui
         IPC.write_frame(worker.to_worker, batch.map(&:first))
       rescue Errno::EPIPE, IOError
         respawn_worker(worker, @workers.length)
-        batch.reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) }
+        batch.reverse_each { |mut_id, retries, _, _, respawn_after| queue.unshift([mut_id, retries, true, worker.slot, respawn_after]) }
       end
 
       def handle_worker_reply(worker, queue, results_by_id, total_workers, &)
@@ -221,12 +231,12 @@ module Hurui
 
         if reply.nil?
           respawn_worker(worker, total_workers)
-          requeue_or_error(batch, queue, results_by_id, ipc_error || "Worker crashed unexpectedly", &)
+          requeue_or_error(batch, queue, results_by_id, ipc_error || "Worker crashed unexpectedly", pinned_slot: worker.slot, &)
           return
         end
 
-        needs_respawn = process_batch_reply(batch, reply, queue, results_by_id, &)
-        batch[reply.length..].reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) } if reply.length < batch.length
+        needs_respawn = process_batch_reply(batch, reply, queue, results_by_id, pinned_slot: worker.slot, &)
+        batch[reply.length..].reverse_each { |mut_id, retries, _, _, respawn_after| queue.unshift([mut_id, retries, true, nil, respawn_after]) } if reply.length < batch.length
         respawn_worker(worker, total_workers) if needs_respawn
       end
 
@@ -237,13 +247,13 @@ module Hurui
         [nil, "Worker IPC error (#{error.class}: #{error.message})"]
       end
 
-      def process_batch_reply(batch, reply, queue, results_by_id)
+      def process_batch_reply(batch, reply, queue, results_by_id, pinned_slot: nil)
         needs_respawn = false
         reply.each_with_index do |raw, idx|
           item = batch[idx]
           next unless item
 
-          mut_id, retries, = item
+          mut_id, retries, _isolated, _slot, respawn_after = item
           mutation = @mutations_by_id[mut_id]
           outcome = coerce_outcome(raw)
           status = outcome.status
@@ -251,13 +261,14 @@ module Hurui
           if %i[poisoned transient_error].include?(status)
             needs_respawn = true
             if retries.positive?
-              queue.unshift([mut_id, retries - 1, true])
+              queue.unshift([mut_id, retries - 1, true, pinned_slot, status == :poisoned])
             else
               res = build_result(mutation, :error, outcome)
               results_by_id[mut_id] = res
               yield(res)
             end
           else
+            needs_respawn = true if respawn_after
             res = build_result(mutation, status, outcome)
             results_by_id[mut_id] = res
             yield(res)
@@ -295,7 +306,7 @@ module Hurui
         respawn_worker(worker, total_workers)
 
         if batch.length > 1
-          batch.reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) }
+          batch.reverse_each { |mut_id, retries, _, _, respawn_after| queue.unshift([mut_id, retries, true, nil, respawn_after]) }
         else
           mut_id = batch.first[0]
           res = MutationResult.new(
@@ -307,15 +318,15 @@ module Hurui
         end
       end
 
-      def requeue_or_error(batch, queue, results_by_id, msg)
+      def requeue_or_error(batch, queue, results_by_id, msg, pinned_slot: nil)
         if batch.length > 1
-          batch.reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) }
+          batch.reverse_each { |mut_id, retries, _, _, respawn_after| queue.unshift([mut_id, retries, true, nil, respawn_after]) }
           return
         end
 
-        mut_id, retries, = batch.first
+        mut_id, retries, _isolated, _slot, respawn_after = batch.first
         if retries.positive?
-          queue.unshift([mut_id, retries - 1, true])
+          queue.unshift([mut_id, retries - 1, true, pinned_slot, respawn_after])
         else
           res = MutationResult.new(mutation: @mutations_by_id[mut_id], status: :error, error_message: msg)
           results_by_id[mut_id] = res
@@ -357,13 +368,15 @@ module Hurui
       end
 
       def worker_loop(read_io, write_io)
+        executed_count = 0
         loop do
           ids = IPC.read_frame(read_io)
           break if ids.nil?
 
           batch_results = []
           ids.each do |mut_id|
-            raw = execute_one_in_worker(mut_id)
+            raw = execute_one_in_worker(mut_id, probe_on_kill: executed_count.positive?)
+            executed_count += 1
             outcome = coerce_outcome(raw)
             batch_results << outcome
             break if %i[poisoned transient_error].include?(outcome.status)
@@ -375,12 +388,12 @@ module Hurui
         @integration.teardown_context_hooks! if @integration.respond_to?(:teardown_context_hooks!)
       end
 
-      def execute_one_in_worker(mut_id)
+      def execute_one_in_worker(mut_id, probe_on_kill: true)
         mutation = @mutations_by_id[mut_id]
         spec_files = @spec_files_by_source[mutation.file_path] || []
 
         if @installation.schemata?(mut_id)
-          run_schemata_mutation(mut_id, mutation, spec_files)
+          run_schemata_mutation(mut_id, mutation, spec_files, probe_on_kill: probe_on_kill)
         elsif (fb = @installation.fallback_for(mut_id))
           run_fallback_mutation(fb, mutation, spec_files)
         else
@@ -392,9 +405,9 @@ module Hurui
         error_payload("#{error.class}: #{error.message}")
       end
 
-      def run_schemata_mutation(mut_id, mutation, spec_files)
+      def run_schemata_mutation(mut_id, mutation, spec_files, probe_on_kill: true)
         $__hurui_m = mut_id
-        @integration.run_mutation(mutation, spec_files: spec_files, schemata_active: true)
+        @integration.run_mutation(mutation, spec_files: spec_files, schemata_active: true, probe_on_kill: probe_on_kill)
       ensure
         $__hurui_m = 0
       end

@@ -21,6 +21,8 @@ module Hurui
           @started_coverage = false
           @canonical_path_cache = {}
           @coverage_key_map = {}
+          @basename_index = {}
+          @indexed_raw_size = -1
         end
 
         def available?
@@ -77,15 +79,7 @@ module Hurui
             before = before_snap[path]
             file_map = @line_coverage[path]
             inst_map = @instrumented_lines[path]
-            after.each_with_index do |count, idx|
-              next if count.nil?
-
-              inst_map[idx + 1] = true
-              next if count <= 0
-
-              prev = before ? (before[idx] || 0) : 0
-              file_map[idx + 1] << example_idx if count > prev
-            end
+            record_line_diff(example_idx, before, after, file_map, inst_map)
           end
         end
 
@@ -94,9 +88,7 @@ module Hurui
 
           abs_file = canonical_path(file_path)
           file_map = @line_coverage[abs_file]
-          return [] if file_map.empty?
-
-          found = collect_direct_lines(file_map, mutation.line..mutation.end_line, allowed_set)
+          found = file_map.empty? ? {} : collect_direct_lines(file_map, mutation.line..mutation.end_line, allowed_set)
           collect_fallback_lines(found, abs_file, file_map, mutation, allowed_set) if found.empty?
 
           found.keys
@@ -138,6 +130,20 @@ module Hurui
 
         private
 
+        def record_line_diff(example_idx, before_lines, after_lines, file_map, inst_map)
+          return unless after_lines
+
+          after_lines.each_with_index do |count, idx|
+            next if count.nil?
+
+            inst_map[idx + 1] = true
+            next if count <= 0
+
+            prev = before_lines ? (before_lines[idx] || 0) : 0
+            file_map[idx + 1] << example_idx if count > prev
+          end
+        end
+
         def collect_direct_lines(file_map, range, allowed_set)
           found = {}
           range.each do |ln|
@@ -153,18 +159,27 @@ module Hurui
           subj_range = @subject_line_ranges[[mutation.file_path, mutation.subject_name]] || @subject_line_ranges[mutation.subject_name]
           return unless subj_range
 
-          if mutation.line == subj_range.begin
-            subj_range.each do |ln|
-              file_map[ln]&.each { |idx| found[idx] = true if allowed_set[idx] }
-            end
+          if subj_range.begin == subj_range.end
+            allowed_set.each_key { |idx| found[idx] = true }
             return
           end
 
-          inst = @instrumented_lines[abs_file]
+          return collect_subject_range(found, file_map, subj_range, allowed_set) if mutation.line == subj_range.begin
+
+          collect_preceding_instrumented_line(found, @instrumented_lines[abs_file], file_map, mutation, subj_range.begin, allowed_set)
+        end
+
+        def collect_subject_range(found, file_map, subj_range, allowed_set)
+          subj_range.each do |ln|
+            file_map[ln]&.each { |idx| found[idx] = true if allowed_set[idx] }
+          end
+        end
+
+        def collect_preceding_instrumented_line(found, inst, file_map, mutation, min_line, allowed_set)
           return if (mutation.line..mutation.end_line).any? { |ln| inst[ln] }
 
           ln = mutation.line - 1
-          while ln >= subj_range.begin
+          while ln >= min_line
             if inst[ln]
               file_map[ln]&.each { |idx| found[idx] = true if allowed_set[idx] }
               break
@@ -182,16 +197,20 @@ module Hurui
             return abs_path
           end
 
-          target_base = File.basename(abs_path)
-          target_suffix = "/#{target_base}"
-          raw.each_key do |key|
-            next unless key.end_with?(target_suffix) || key == target_base
-            next unless canonical_path(key) == abs_path
+          refresh_basename_index(raw) if raw.size != @indexed_raw_size
+          candidates = @basename_index[File.basename(abs_path)]
+          return nil unless candidates
 
-            @coverage_key_map[abs_path] = key
-            return key
-          end
-          nil
+          found = candidates.find { |key| canonical_path(key) == abs_path }
+          @coverage_key_map[abs_path] = found if found
+          found
+        end
+
+        def refresh_basename_index(raw)
+          index = Hash.new { |hash, key| hash[key] = [] }
+          raw.each_key { |key| index[File.basename(key)] << key }
+          @basename_index = index
+          @indexed_raw_size = raw.size
         end
       end
     end

@@ -266,5 +266,17 @@ RSpec.describe Hurui::Integration::Rspec do
         end
       end
     end
+
+    it "formats signal-terminated baseline failures with a macOS SIGABRT fork-safety hint when applicable" do
+      runner = described_class.new(Hurui::Config.new)
+      sigkill_status = Struct.new(:termsig).new(Signal.list["KILL"])
+      expect(runner.send(:baseline_exit_error_message, sigkill_status)).to include("signal #{Signal.list["KILL"]}")
+      expect(runner.send(:baseline_exit_error_message, nil)).to eq("Baseline child process exited unexpectedly")
+
+      if RUBY_PLATFORM.include?("darwin")
+        sigabrt_status = Struct.new(:termsig).new(Signal.list["ABRT"])
+        expect(runner.send(:baseline_exit_error_message, sigabrt_status)).to include("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES")
+      end
+    end
   end
 end

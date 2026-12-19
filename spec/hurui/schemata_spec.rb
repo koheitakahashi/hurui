@@ -211,6 +211,50 @@ RSpec.describe Hurui::Schemata do
     Object.send(:remove_const, :HuruiNestOuter) if defined?(HuruiNestOuter)
   end
 
+  it "preserves def self.foo lexical constant lookup without pushing singleton class onto Module.nesting" do
+    setup_src = <<~RUBY
+      module HuruiTopRole
+        SUPER = :super_admin
+      end
+
+      module HuruiRolifyExt
+        module HuruiTopRole
+        end
+      end
+
+      class HuruiRoleBase
+        extend HuruiRolifyExt
+      end
+    RUBY
+
+    model_src = <<~RUBY
+      class HuruiUsersRole < HuruiRoleBase
+        def self.current_role(flag)
+          flag ? HuruiTopRole::SUPER : :guest
+        end
+      end
+    RUBY
+
+    Kernel.eval(setup_src, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
+    Kernel.eval(model_src, TOPLEVEL_BINDING) # rubocop:disable Security/Eval
+
+    index = Hurui::Source::Index.new(model_src)
+    subjects = Hurui::Source::SubjectExtractor.extract("users_role.rb", model_src, source_index: index)
+    muts = Hurui::Mutator.generate(subjects.first, model_src, source_index: index, id_counter: [0])
+    plan = described_class.build(source: model_src, subjects: subjects, mutations: muts)
+    described_class.install!(plan)
+
+    $__hurui_m = 0
+    expect(HuruiUsersRole.current_role(true)).to eq(:super_admin)
+    expect(HuruiUsersRole.current_role(false)).to eq(:guest)
+  ensure
+    $__hurui_m = 0
+    Object.send(:remove_const, :HuruiUsersRole) if defined?(HuruiUsersRole)
+    Object.send(:remove_const, :HuruiRoleBase) if defined?(HuruiRoleBase)
+    Object.send(:remove_const, :HuruiRolifyExt) if defined?(HuruiRolifyExt)
+    Object.send(:remove_const, :HuruiTopRole) if defined?(HuruiTopRole)
+  end
+
   it "targets Mod::ClassMethods for ActiveSupport::Concern class_methods blocks" do
     source = <<~RUBY
       module HuruiConcernSample
