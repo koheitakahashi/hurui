@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "fileutils"
+require "json"
+require "open3"
 require "stringio"
+require "tmpdir"
 
 RSpec.describe Hurui::Integration::Rspec do
   after { described_class.reset_version_warnings! }
@@ -31,6 +35,176 @@ RSpec.describe Hurui::Integration::Rspec do
         stub_const("RSpec::Core::Version::STRING", ver)
         runner.send(:check_rspec_version!)
         expect(err_io.string).to eq("")
+      end
+    end
+  end
+
+  describe "candidate ordering and survivor confirmation heuristics" do
+    it "prioritizes line killers over subject killers and sorts remaining candidates by duration" do
+      runner = described_class.new(Hurui::Config.new)
+      runner.instance_variable_set(:@example_durations, [0.5, 0.1, 0.3, 0.2])
+
+      expect(runner.send(:order_candidates, [0, 1, 2, 3], "Demo#calc", 10)).to eq([1, 3, 2, 0])
+
+      runner.send(:record_killer, "Demo#calc", 20, 0)
+      runner.send(:record_killer, "Demo#calc", 10, 2)
+      expect(runner.send(:order_candidates, [0, 1, 2, 3], "Demo#calc", 10)).to eq([2, 0, 1, 3])
+    end
+
+    it "requests survivor confirmation for multiline, whole_body, or context-hook mutations when uncovered specs remain" do
+      runner = described_class.new(Hurui::Config.new)
+      runner.instance_variable_get(:@coverage).import_state!(line_coverage: {}, instrumented_lines: {}, coverage_available: true)
+
+      single_mut = Hurui::Mutation.new(
+        id: 1, file_path: "lib/demo.rb", subject_name: "Demo#calc", operator: :arithmetic_operator,
+        offset: 0, length: 1, replacement: "-", line: 3, end_line: 3, whole_body: false
+      )
+      multiline_mut = Hurui::Mutation.new(
+        id: 2, file_path: "lib/demo.rb", subject_name: "Demo#calc", operator: :conditional_removal,
+        offset: 0, length: 1, replacement: "nil", line: 3, end_line: 5, whole_body: false
+      )
+      whole_body_mut = Hurui::Mutation.new(
+        id: 3, file_path: "lib/demo.rb", subject_name: "Demo#calc", operator: :method_body_nil,
+        offset: 0, length: 1, replacement: "nil", line: 3, end_line: 3, whole_body: true
+      )
+
+      expect(runner.send(:needs_survivor_confirmation?, single_mut, [0, 1], [0], false)).to be(false)
+      expect(runner.send(:needs_survivor_confirmation?, single_mut, [0, 1], [0], true)).to be(true)
+      expect(runner.send(:needs_survivor_confirmation?, multiline_mut, [0, 1], [0], false)).to be(true)
+      expect(runner.send(:needs_survivor_confirmation?, whole_body_mut, [0, 1], [0], false)).to be(true)
+      expect(runner.send(:needs_survivor_confirmation?, multiline_mut, [0], [0], false)).to be(false)
+    end
+  end
+
+  describe "#run_baseline_isolated failure handling" do
+    it "reports baseline failure cleanly when the isolated child crashes or times out" do
+      crashing_runner = described_class.new(Hurui::Config.new)
+      allow(crashing_runner).to receive(:run_baseline) { exit!(42) }
+
+      expect(crashing_runner.run_baseline_isolated(target_files: [])).to be(false)
+      expect(crashing_runner.baseline_failures.first[:error]).to include("exited unexpectedly")
+
+      slow_runner = described_class.new(Hurui::Config.new)
+      allow(slow_runner).to receive(:baseline_timeout_sec).and_return(0.1)
+      allow(slow_runner).to receive(:run_baseline) do
+        sleep(2)
+        true
+      end
+
+      expect(slow_runner.run_baseline_isolated(target_files: [])).to be(false)
+      expect(slow_runner.baseline_failures.first[:error]).to include("Baseline timed out")
+    end
+  end
+
+  describe "RSpec feature compatibility and SIGINT handling E2E" do
+    let(:exe) { File.expand_path("../../../exe/hurui", __dir__) }
+
+    it "preserves around hooks, rspec-mocks, let!, and pending examples across in-memory Example#run replay" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "lib"))
+        FileUtils.mkdir_p(File.join(dir, "spec"))
+        File.write(File.join(dir, "spec/spec_helper.rb"), "$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))\n")
+
+        File.write(File.join(dir, "lib/notifier.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          class Notifier
+            def initialize(client)
+              @client = client
+            end
+
+            def dispatch(amount)
+              return :skip if amount <= 0
+
+              @client.deliver(amount * 2)
+              :sent
+            end
+          end
+        RUBY
+
+        File.write(File.join(dir, "spec/notifier_spec.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          require "spec_helper"
+          require "notifier"
+
+          RSpec.describe Notifier do
+            let(:client) { double("Client") }
+            let!(:audit_log) { [] }
+
+            around do |example|
+              audit_log << :before
+              example.run
+              audit_log << :after
+            end
+
+            it "skips non-positive amounts without calling client" do
+              expect(client).not_to receive(:deliver)
+              expect(described_class.new(client).dispatch(0)).to eq(:skip)
+              expect(described_class.new(client).dispatch(-3)).to eq(:skip)
+              expect(audit_log).to eq([:before])
+            end
+
+            it "delivers doubled amount for positive values" do
+              expect(client).to receive(:deliver).with(20)
+              expect(described_class.new(client).dispatch(10)).to eq(:sent)
+              expect(audit_log).to eq([:before])
+            end
+
+            it "supports skipped examples without breaking baseline" do
+              skip "intentionally skipped example"
+            end
+          end
+        RUBY
+
+        out, err, status = Open3.capture3(
+          RbConfig.ruby, exe, "run", "lib/notifier.rb",
+          "-j", "2", "--format", "json", "--no-progress",
+          chdir: dir
+        )
+
+        expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+        data = JSON.parse(out)
+        expect(data["baseline_failed"]).to be(false)
+        expect(data.dig("summary", "errors")).to eq(0)
+        expect(data.dig("summary", "killed")).to be >= 8
+      end
+    end
+
+    it "exits 130 cleanly on SIGINT without leaving lingering worker processes" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "lib"))
+        FileUtils.mkdir_p(File.join(dir, "spec"))
+        File.write(File.join(dir, "spec/spec_helper.rb"), "$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))\n")
+
+        File.write(File.join(dir, "lib/slow_job.rb"), <<~RUBY)
+          class SlowJob
+            def work(val)
+              sleep(0.2)
+              val + 1
+            end
+          end
+        RUBY
+
+        File.write(File.join(dir, "spec/slow_job_spec.rb"), <<~RUBY)
+          require "spec_helper"
+          require "slow_job"
+          RSpec.describe SlowJob do
+            it "works slowly" do
+              expect(described_class.new.work(1)).to eq(2)
+            end
+          end
+        RUBY
+
+        Open3.popen3(RbConfig.ruby, exe, "run", "lib/slow_job.rb", "-j", "2", "--no-progress", chdir: dir) do |stdin, stdout, stderr, wait_thr|
+          stdin.close
+          sleep(0.5)
+          Process.kill("INT", wait_thr.pid)
+          status = wait_thr.value
+          stdout.read
+          stderr.read
+          expect(status.exitstatus).to eq(130)
+        end
       end
     end
   end

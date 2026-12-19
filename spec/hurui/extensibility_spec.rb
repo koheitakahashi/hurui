@@ -118,11 +118,23 @@ RSpec.describe "Phase 3 Decoupling & Extensibility" do
       expect(fallback_runner.instance_variable_get(:@isolation)).to equal(custom_isolation)
     end
 
-    it "does not print a trailing newline from CLI::ProgressBar when nothing was rendered" do
+    it "does not print a trailing newline from CLI::ProgressBar when nothing was rendered and renders ticks cleanly" do
       io = StringIO.new
       bar = Hurui::CLI::ProgressBar.new(io: io)
       bar.on_execution_finish
       expect(io.string).to eq("")
+
+      bar.on_mutation_result(nil, done: 1, total: 12)
+      expect(io.string).to eq("")
+
+      bar.on_mutation_result(nil, done: 10, total: 12)
+      expect(io.string).to include("[hurui] 10/12 (83.3%)")
+
+      bar.on_mutation_result(nil, done: 12, total: 12)
+      expect(io.string).to include("[hurui] 12/12 (100.0%)")
+
+      bar.on_execution_finish
+      expect(io.string).to end_with("\n")
     end
   end
 

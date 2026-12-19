@@ -18,10 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        ruby: ["3.3", "3.4"]
-        exclude:
-          - os: macos-latest
-            ruby: "3.3"
+        ruby: ["3.3", "3.4", "4.0"]
 
     steps:
       - name: Checkout repository
@@ -42,5 +39,13 @@ jobs:
       - name: Validate RBS signatures and runtime conformance
         run: bundle exec rake rbs rbs:test
 
-      - name: Verify gem build
-        run: gem build hurui.gemspec
+      - name: Verify gem build and installed smoke test
+        run: |
+          gem build hurui.gemspec
+          GEM_FILE=$(ls -1 hurui-*.gem | head -n 1)
+          TMP_GEM_HOME=$(mktemp -d)
+          gem install --local --no-document --ignore-dependencies --install-dir "$TMP_GEM_HOME" "$GEM_FILE"
+          BASE_GEM_PATH=$(bundle exec ruby -e 'print Gem.path.join(File::PATH_SEPARATOR)')
+          GEM_HOME="$TMP_GEM_HOME" GEM_PATH="$TMP_GEM_HOME:$BASE_GEM_PATH" "$TMP_GEM_HOME/bin/hurui" --version
+          GEM_HOME="$TMP_GEM_HOME" GEM_PATH="$TMP_GEM_HOME:$BASE_GEM_PATH" "$TMP_GEM_HOME/bin/hurui" operators --format json > /dev/null
+          rm -rf "$TMP_GEM_HOME" "$GEM_FILE"

@@ -284,4 +284,179 @@ RSpec.describe "Hurui::Source::SubjectExtractor and Hurui::Mutator" do
     expect(bad_res.subjects).to be_empty
     expect(syntax_io.string).to include("Syntax error in lib/broken.rb")
   end
+
+  it "exercises every built-in mutation operator in Operators::ALL with valid Ruby syntax" do
+    all_ops_src = <<~RUBY
+      # frozen_string_literal: true
+
+      class AllOperatorsFixture
+        def single_expr(flag)
+          !flag
+        end
+
+        def logical_and_conditionals(left, right, list)
+          cond_a = left && right
+          cond_b = left || right
+          cond_c = (left and right)
+          cond_d = (left or right)
+          return :empty unless cond_a
+
+          res = cond_b ? :yes : :no
+          if cond_c && cond_d
+            res = :both
+          end
+          case res
+          when :both then :matched
+          else :other
+          end
+        end
+
+        def literals_and_collections(count = 1, ratio = 0.0)
+          zero_i = 0
+          one_i = 1
+          big_i = count + 5
+          non_zero_f = ratio + 1.5
+          label = "hello"
+          sym = :tag
+          incl = (1..3)
+          excl = (1...3)
+          arr = [zero_i, one_i, big_i, non_zero_f]
+          hash = { label: label, sym: sym, incl: incl, excl: excl, arr: arr }
+          [true, false, hash]
+        end
+
+        def loops_and_assignments(items)
+          total = 0
+          @acc ||= 0
+          local_cache = nil
+          local_cache ||= 10
+          items.each do |val|
+            next if val < 0
+            break if val > 100
+
+            total += val
+            @acc += val
+          end
+          total + local_cache + @acc
+        end
+
+        def rescue_ensure_and_calls(obj, items)
+          safe = obj&.to_s
+          items.sort!
+          picked = items.any? { |item| item > 0 }
+          cleaned = items.compact
+          begin
+            risky(safe, picked, cleaned)
+          rescue StandardError
+            :recovered
+          ensure
+            @cleaned = true
+          end
+        end
+      end
+    RUBY
+
+    all_index = Hurui::Source::Index.new(all_ops_src)
+    all_subjects = Hurui::Source::SubjectExtractor.extract("lib/all_ops.rb", all_ops_src, source_index: all_index)
+    counter = [0]
+    all_muts = all_subjects.flat_map do |subj|
+      Hurui::Mutator.generate(subj, all_ops_src, source_index: all_index, probe_first: true, id_counter: counter)
+    end
+
+    generated_ops = all_muts.map(&:operator).uniq
+    missing_ops = Hurui::Mutator::Operators::ALL - generated_ops
+    expect(missing_ops).to be_empty, "Untested built-in operators: #{missing_ops.inspect}"
+
+    all_muts.each do |mutation|
+      mutated_src = mutation.apply_to(all_ops_src)
+      expect(Prism.parse_success?(mutated_src)).to be(true),
+                                                   "Invalid syntax for #{mutation.operator} in #{mutation.subject_name} at line #{mutation.line}: #{mutation.replacement.inspect}"
+    end
+  end
+
+  it "honors all skip_sites categories (logging, debug_output, error_messages, requires, heredocs)" do
+    noisy_src = <<~RUBY
+      class NoisyService
+        def process(val)
+          logger.warn("starting")
+          puts("debug info")
+          raise ArgumentError, "bad value" if val < 0
+          require "json"
+          msg = <<~TXT
+            hello
+          TXT
+          msg.length + val
+        end
+      end
+    RUBY
+
+    n_index = Hurui::Source::Index.new(noisy_src)
+    subj = Hurui::Source::SubjectExtractor.extract("lib/noisy_service.rb", noisy_src, source_index: n_index).first
+    baseline_muts = Hurui::Mutator.generate(subj, noisy_src, source_index: n_index)
+
+    %i[logging debug_output error_messages requires heredocs].each do |site|
+      filtered = Hurui::Mutator.generate(subj, noisy_src, source_index: n_index, skip_sites: [site])
+      expect(filtered.length).to be < baseline_muts.length, "Expected skip_sites: [#{site}] to suppress mutations"
+    end
+  end
+
+  it "handles multibyte UTF-8 comments/literals, endless methods, class << self, forwarding, and empty methods" do
+    edge_src = <<~RUBY
+      # frozen_string_literal: true
+
+      class EdgeSyntaxSample
+        def endless_add(val) = val + 1
+
+        def noop; end
+
+        def greet(name)
+          prefix = "こんにちは、"
+          "\#{prefix}\#{name}！"
+        end
+
+        def forward_call(*args, **kwargs, &block)
+          target(*args, **kwargs, &block)
+        end
+
+        def dot_forward(...)
+          target(...)
+        end
+
+        class << self
+          def singleton_helper(num)
+            num * 2
+          end
+        end
+      end
+    RUBY
+
+    edge_index = Hurui::Source::Index.new(edge_src)
+    edge_subjects = Hurui::Source::SubjectExtractor.extract("lib/edge_syntax.rb", edge_src, source_index: edge_index)
+    expect(edge_subjects.map(&:name)).to eq([
+                                              "EdgeSyntaxSample#endless_add",
+                                              "EdgeSyntaxSample#noop",
+                                              "EdgeSyntaxSample#greet",
+                                              "EdgeSyntaxSample#forward_call",
+                                              "EdgeSyntaxSample#dot_forward",
+                                              "EdgeSyntaxSample.singleton_helper"
+                                            ])
+    noop_subj = edge_subjects.find { |subj| subj.method_name == "noop" }
+    expect(noop_subj.empty_body?).to be(true)
+    expect(Hurui::Mutator.generate(noop_subj, edge_src, source_index: edge_index)).to be_empty
+
+    counter = [0]
+    edge_muts = edge_subjects.flat_map do |subj|
+      Hurui::Mutator.generate(subj, edge_src, source_index: edge_index, id_counter: counter)
+    end
+    expect(edge_muts).not_to be_empty
+
+    edge_muts.each do |mutation|
+      mutated_src = mutation.apply_to(edge_src)
+      expect(Prism.parse_success?(mutated_src)).to be(true),
+                                                   "Invalid UTF-8/edge syntax for #{mutation.operator} in #{mutation.subject_name}: #{mutation.replacement.inspect}"
+      diff = mutation.diff(edge_index)
+      expect(diff).to be_a(String)
+      expect(diff.encoding).to eq(Encoding::UTF_8)
+    end
+  end
 end

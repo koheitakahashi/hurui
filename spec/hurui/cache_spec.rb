@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "fileutils"
+require "json"
 require "tmpdir"
 
 RSpec.describe Hurui::Cache do
@@ -64,6 +65,29 @@ RSpec.describe Hurui::Cache do
       expect(restored).not_to be_nil
       non_probe = restored.reject { |res| res.mutation.operator == :method_body_raise }
       expect(non_probe.map(&:implied_by).uniq).to eq([probe2.id])
+    end
+  end
+
+  it "returns nil cleanly on corrupt JSON, mismatched schema version, or mutation count drift" do
+    Dir.mktmpdir do |dir|
+      src = "class Demo\n  def calc(val)\n    val + 1\n  end\nend\n"
+      idx = Hurui::Source::Index.new(src)
+      subj = Hurui::Source::SubjectExtractor.extract("lib/demo.rb", src, source_index: idx).first
+      muts = Hurui::Mutator.generate(subj, src, source_index: idx, id_counter: [0])
+
+      cache_dir = File.join(dir, "cache")
+      FileUtils.mkdir_p(cache_dir)
+      cfg = Hurui::Config.new(root: dir)
+      cache = described_class.new(dir: cache_dir, config: cfg)
+
+      File.write(File.join(cache_dir, "corrupt_key.json"), "{not valid json")
+      expect(cache.fetch("corrupt_key", muts, subject_start_offset: subj.start_offset)).to be_nil
+
+      File.write(File.join(cache_dir, "old_schema.json"), JSON.generate({ schema: 1, entries: [] }))
+      expect(cache.fetch("old_schema", muts, subject_start_offset: subj.start_offset)).to be_nil
+
+      File.write(File.join(cache_dir, "wrong_len.json"), JSON.generate({ schema: described_class::CACHE_SCHEMA_VERSION, entries: [] }))
+      expect(cache.fetch("wrong_len", muts, subject_start_offset: subj.start_offset)).to be_nil
     end
   end
 end
