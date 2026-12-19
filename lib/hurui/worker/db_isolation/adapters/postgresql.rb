@@ -31,15 +31,18 @@ module Hurui
               end
             rescue StandardError => error
               logger&.warn("PostgreSQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
-              partial = WorkerPlan.new(
-                adapter_kind: :postgresql, base_config: cfg, slot_configs: {},
-                cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
-              )
-              cleanup(partial, maintenance_db: maintenance_db, logger: logger)
+              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger)
               return nil
+            rescue Exception # rubocop:disable Lint/RescueException
+              cleanup_partial(cfg, cloned, maintenance_db: maintenance_db, logger: logger)
+              raise
             ensure
               DbIsolation.before_fork(logger: logger)
-              ::ActiveRecord::Base.establish_connection(cfg)
+              begin
+                ::ActiveRecord::Base.establish_connection(cfg)
+              rescue StandardError
+                nil
+              end
             end
 
             WorkerPlan.new(
@@ -50,6 +53,16 @@ module Hurui
               sqlite_files: [],
               uses_test_env_number: false
             )
+          end
+
+          def cleanup_partial(cfg, cloned, maintenance_db: "postgres", logger: nil)
+            return if cloned.empty?
+
+            partial = WorkerPlan.new(
+              adapter_kind: :postgresql, base_config: cfg, slot_configs: {},
+              cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
+            )
+            cleanup(partial, maintenance_db: maintenance_db, logger: logger)
           end
 
           def cleanup(plan, maintenance_db: "postgres", logger: nil)
@@ -76,14 +89,29 @@ module Hurui
             candidates = [maintenance_db, "template1"].compact.reject(&:empty?).uniq
             last_error = nil
             candidates.each do |db|
-              ::ActiveRecord::Base.establish_connection(cfg.merge(database: db, schema_search_path: nil))
+              maint_cfg = maintenance_db_config(cfg, db)
+              ::ActiveRecord::Base.establish_connection(maint_cfg)
               conn = ::ActiveRecord::Base.connection
               conn.execute("SELECT 1")
+              disable_maintenance_timeouts(conn)
               return conn
             rescue StandardError => error
               last_error = error
             end
             raise last_error
+          end
+
+          def maintenance_db_config(cfg, db)
+            maint_cfg = cfg.merge(database: db, schema_search_path: nil)
+            maint_cfg[:variables] = maint_cfg[:variables].merge("statement_timeout" => 0, "lock_timeout" => 0) if maint_cfg[:variables].is_a?(Hash)
+            maint_cfg
+          end
+
+          def disable_maintenance_timeouts(conn)
+            conn.execute("SET statement_timeout = 0")
+            conn.execute("SET lock_timeout = 0")
+          rescue StandardError
+            nil
           end
 
           def drop_database(conn, clone_db, logger: nil)

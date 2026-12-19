@@ -66,7 +66,7 @@ RSpec.describe Hurui::Worker::DbIsolation do
 
       Dir.chdir(dir) do
         expect(described_class.database_yml_uses_test_env_number?).to be(true)
-        expect(described_class.resolve_test_env_config(1, {})[:database]).to eq("db/engine_test2.sqlite3")
+        expect(described_class.resolve_test_env_config(1, {})[:database]).to eq(File.expand_path(File.join(dummy_root, "db", "engine_test2.sqlite3")))
 
         resolved = Hurui::Worker::DbIsolation::Adapters::Sqlite.resolve_path("db/engine_test.sqlite3")
         expect(resolved).to eq(File.expand_path(sqlite_file))
@@ -302,6 +302,36 @@ RSpec.describe Hurui::Worker::DbIsolation do
       expect(executed.any? { |sql| sql.include?("DROP DATABASE IF EXISTS \"app_test_h_deadbeef_w0\" WITH (FORCE)") }).to be(true)
       expect(established.last[:database]).to eq("app_test")
     end
+
+    it "disables statement_timeout and lock_timeout on maintenance connections and drops partial clones on Interrupt" do
+      executed = []
+      established = []
+      fake_ar = build_fake_pg_ar(
+        executed: executed,
+        established: established
+      )
+      stub_const("ActiveRecord", fake_ar)
+
+      base_cfg = { adapter: "postgresql", database: "app_test", variables: { "statement_timeout" => 50 } }
+      plan = described_class.prepare(base_cfg, 1, "abcd1234")
+      expect(plan).not_to be_nil
+      maint_cfg = established.find { |cfg| cfg[:database] == "postgres" }
+      expect(maint_cfg[:variables]).to include("statement_timeout" => 0, "lock_timeout" => 0)
+      expect(base_cfg[:variables]).to eq({ "statement_timeout" => 50 })
+      expect(executed).to include("SET statement_timeout = 0", "SET lock_timeout = 0")
+
+      int_executed = []
+      int_established = []
+      int_ar = build_fake_pg_ar(
+        executed: int_executed,
+        established: int_established,
+        fail_on: ->(sql) { raise Interrupt, "ctrl-c" if sql.include?("_w1") && sql.start_with?("CREATE DATABASE") }
+      )
+      stub_const("ActiveRecord", int_ar)
+
+      expect { described_class.prepare({ adapter: "postgresql", database: "app_test" }, 2, "int12345") }.to raise_error(Interrupt)
+      expect(int_executed.any? { |sql| sql.include?("DROP DATABASE IF EXISTS \"app_test_h_int12345_w0\" WITH (FORCE)") }).to be(true)
+    end
   end
 
   describe Hurui::Worker::DbIsolation::Adapters::Mysql do
@@ -353,21 +383,212 @@ RSpec.describe Hurui::Worker::DbIsolation do
                                "DROP DATABASE IF EXISTS `app``test_h_cafe1234_w1`"
                              ])
     end
+
+    it "preserves DEFAULT_GENERATED columns, handles nested views, quoted DEFINER with spaces, triggers, and cleans up on Interrupt" do
+      executed = []
+      created_views = {}
+      fake_conn = Object.new
+      fake_conn.define_singleton_method(:select_rows) do |sql|
+        case sql
+        when /\ASHOW CREATE DATABASE/
+          [["app_test", "CREATE DATABASE `app_test`"]]
+        when /\ASHOW FULL TABLES/
+          [["orders", "BASE TABLE"], ["a_summary_view", "VIEW"], ["z_base_view", "VIEW"]]
+        when /\ASHOW CREATE TABLE/
+          table_ddl = "CREATE TABLE `orders` (`id` INT, `uid` VARCHAR(36) DEFAULT (UUID()), " \
+                      "`created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `gen` INT GENERATED ALWAYS AS (id + 1) STORED)"
+          [["orders", table_ddl]]
+        when /\ASELECT 1 FROM/
+          [[1]]
+        when /\ASHOW COLUMNS/
+          [
+            ["id", "int", "NO", "PRI", nil, ""],
+            ["uid", "varchar(36)", "YES", "", "uuid()", "DEFAULT_GENERATED"],
+            ["created_at", "timestamp", "YES", "", "CURRENT_TIMESTAMP", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP"],
+            ["gen", "int", "YES", "", nil, "STORED GENERATED"]
+          ]
+        when /\ASHOW CREATE VIEW `app_test`\.`a_summary_view`/
+          ddl = "CREATE ALGORITHM=UNDEFINED DEFINER=`view user`@`%` SQL SECURITY DEFINER VIEW `a_summary_view` AS select * from `app_test`.`z_base_view`"
+          [["a_summary_view", ddl]]
+        when /\ASHOW CREATE VIEW `app_test`\.`z_base_view`/
+          ddl = "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `z_base_view` AS select * from `app_test`.`orders`"
+          [["z_base_view", ddl]]
+        when /\ASHOW TRIGGERS/
+          [%w[trg_orders_audit INSERT orders]]
+        when /\ASHOW CREATE TRIGGER/
+          ddl = "CREATE DEFINER=`trig user`@`%` TRIGGER `trg_orders_audit` AFTER INSERT ON `orders` FOR EACH ROW BEGIN END"
+          [["trg_orders_audit", "", ddl]]
+        else
+          []
+        end
+      end
+      fake_conn.define_singleton_method(:execute) do |sql|
+        executed << sql
+        raise StandardError, "Table 'z_base_view' doesn't exist" if sql.start_with?("CREATE VIEW `a_summary_view`") && !created_views[:z_base_view]
+
+        created_views[:z_base_view] = true if sql.start_with?("CREATE VIEW `z_base_view`")
+      end
+
+      fake_base = Module.new
+      fake_base.define_singleton_method(:connection) { fake_conn }
+      fake_ar = Module.new
+      fake_ar.const_set(:Base, fake_base)
+      stub_const("ActiveRecord", fake_ar)
+
+      plan = described_class.prepare({ adapter: "trilogy", database: "app_test" }, 1, "feed1234")
+      expect(plan).not_to be_nil
+      expect(executed).to include("INSERT INTO `app_test_h_feed1234_w0`.`orders` (`id`, `uid`, `created_at`) SELECT `id`, `uid`, `created_at` FROM `app_test`.`orders`")
+      expect(executed.any? { |sql| sql.start_with?("CREATE VIEW `a_summary_view`") && !sql.include?("DEFINER=") }).to be(true)
+      expect(executed.any? { |sql| sql.start_with?("CREATE TRIGGER `trg_orders_audit`") && !sql.include?("DEFINER=") }).to be(true)
+
+      interrupt_executed = []
+      slot_creates = 0
+      interrupt_conn = Object.new
+      interrupt_conn.define_singleton_method(:select_rows) do |sql|
+        case sql
+        when /\ASHOW CREATE DATABASE/ then [["app_test", "CREATE DATABASE `app_test`"]]
+        when /\ASHOW FULL TABLES/ then [["orders", "BASE TABLE"]]
+        when /\ASHOW CREATE TABLE/ then [["orders", "CREATE TABLE `orders` (`id` INT)"]]
+        else []
+        end
+      end
+      interrupt_conn.define_singleton_method(:execute) do |sql|
+        interrupt_executed << sql
+        return unless sql.start_with?("CREATE DATABASE ")
+
+        slot_creates += 1
+        raise Interrupt, "ctrl-c" if slot_creates == 2
+      end
+      fake_base.define_singleton_method(:connection) { interrupt_conn }
+
+      expect { described_class.prepare({ adapter: "trilogy", database: "app_test" }, 2, "int12345") }.to raise_error(Interrupt)
+      expect(interrupt_executed.count("DROP DATABASE IF EXISTS `app_test_h_int12345_w0`")).to eq(2)
+    end
   end
 
   describe "transient_error?, prepare_workers, before_fork, and after_fork lifecycle" do
-    it "detects transient DB error classes including subclasses" do
+    it "detects transient DB error classes including subclasses, included modules, and wrapped causes" do
       expect(described_class.transient_error?(nil)).to be(false)
       expect(described_class.transient_error?(RuntimeError.new("plain"))).to be(false)
 
       ar_mod = Module.new
       deadlocked_klass = Class.new(StandardError)
+      conn_failed_klass = Class.new(StandardError)
       ar_mod.const_set(:Deadlocked, deadlocked_klass)
+      ar_mod.const_set(:ConnectionFailed, conn_failed_klass)
       stub_const("ActiveRecord", ar_mod)
+
+      trilogy_mod = Module.new
+      trilogy_conn_err = Module.new
+      trilogy_eof = Class.new(StandardError) { include trilogy_conn_err }
+      trilogy_mod.const_set(:ConnectionError, trilogy_conn_err)
+      trilogy_mod.const_set(:EOFError, trilogy_eof)
+      stub_const("Trilogy", trilogy_mod)
 
       custom_sub = Class.new(deadlocked_klass)
       expect(described_class.transient_error?(deadlocked_klass.new("lock"))).to be(true)
       expect(described_class.transient_error?(custom_sub.new("sub lock"))).to be(true)
+      expect(described_class.transient_error?(conn_failed_klass.new("conn"))).to be(true)
+      expect(described_class.transient_error?(trilogy_eof.new("eof"))).to be(true)
+
+      wrapped = begin
+        begin
+          raise trilogy_eof, "inner eof"
+        rescue trilogy_eof
+          raise "outer wrapper"
+        end
+      rescue RuntimeError => error
+        error
+      end
+      expect(described_class.transient_error?(wrapped)).to be(true)
+    end
+
+    it "ignores commented TEST_ENV_NUMBER, handles url: and YAML symbols in database.yml, and truncates multibyte DB names by bytesize" do
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) do
+          FileUtils.mkdir_p("config")
+          File.write("config/database.yml", <<~YAML)
+            test:
+              # database: app_test<%= ENV['TEST_ENV_NUMBER'] %>
+              adapter: sqlite3
+              database: storage/test.sqlite3
+          YAML
+          expect(described_class.database_yml_uses_test_env_number?).to be(false)
+
+          File.write("config/database.yml", <<~YAML)
+            test:
+              adapter: mysql2
+              ssl_mode: :disabled
+              database: app_test<%= ENV['TEST_ENV_NUMBER'] %>
+          YAML
+          expect(described_class.database_yml_uses_test_env_number?).to be(true)
+          expect(described_class.resolve_test_env_config(1, {})[:database]).to eq("app_test2")
+          expect(described_class.resolve_test_env_config(1, {})[:ssl_mode]).to eq(:disabled)
+
+          File.write("config/database.yml", <<~YAML)
+            test:
+              url: postgres://user:pass@localhost:5432/app_test<%= ENV['TEST_ENV_NUMBER'] %>
+          YAML
+          expect(described_class.database_yml_uses_test_env_number?).to be(true)
+          resolved_url_cfg = described_class.resolve_test_env_config(1, {})
+          expect(resolved_url_cfg[:database] || resolved_url_cfg[:url]).to include("app_test2")
+        end
+      end
+
+      utf8_name = "#{"あ" * 25}_h_abcd1234_w0"
+      truncated = described_class.truncate_db_name(utf8_name, 63)
+      expect(truncated.bytesize).to be <= 63
+      expect(truncated).to end_with("_h_abcd1234_w0")
+    end
+
+    it "re-establishes secondary reading role pools pointing to the primary database in after_fork" do
+      established_pools = []
+      base_established = []
+
+      pool_config_reading = Struct.new(:connection_descriptor).new(Struct.new(:name).new("ApplicationRecord"))
+      reading_db_cfg = Struct.new(:database, :configuration_hash).new(
+        "/tmp/primary.sqlite3",
+        { adapter: "sqlite3", database: "/tmp/primary.sqlite3", replica: true }
+      )
+      reading_pool = Struct.new(:db_config, :pool_config, :role, :shard).new(reading_db_cfg, pool_config_reading, :reading, :default)
+
+      fake_handler = Object.new
+      fake_handler.define_singleton_method(:connection_pool_list) { |*_args| [reading_pool] }
+      fake_handler.define_singleton_method(:establish_connection) do |cfg, owner_name:, role:, shard:|
+        established_pools << { cfg: cfg, owner_name: owner_name, role: role, shard: shard }
+      end
+
+      fake_conn = Object.new
+      fake_conn.define_singleton_method(:execute) { |_sql| nil }
+
+      fake_base = Module.new
+      fake_base.define_singleton_method(:connection_handler) { fake_handler }
+      fake_base.define_singleton_method(:connection) { fake_conn }
+      fake_base.define_singleton_method(:establish_connection) { |cfg| base_established << cfg }
+
+      fake_ar = Module.new
+      fake_ar.const_set(:Base, fake_base)
+      stub_const("ActiveRecord", fake_ar)
+
+      plan = described_class::WorkerPlan.new(
+        adapter_kind: :sqlite,
+        base_config: { adapter: "sqlite3", database: "/tmp/primary.sqlite3" },
+        slot_configs: { 0 => { adapter: "sqlite3", database: "/tmp/clone_w0.sqlite3" } },
+        cloned_databases: [],
+        sqlite_files: ["/tmp/clone_w0.sqlite3"],
+        uses_test_env_number: false
+      )
+
+      described_class.after_fork(worker_index: 0, total_workers: 2, plan: plan)
+      expect(base_established).to eq([{ adapter: "sqlite3", database: "/tmp/clone_w0.sqlite3" }])
+      expect(established_pools).to eq([
+                                        {
+                                          cfg: { adapter: "sqlite3", database: "/tmp/clone_w0.sqlite3", replica: true },
+                                          owner_name: "ApplicationRecord",
+                                          role: :reading,
+                                          shard: :default
+                                        }
+                                      ])
     end
 
     it "orchestrates prepare_workers, before_fork, after_fork, and legacy connection_config fallback" do
@@ -601,6 +822,39 @@ RSpec.describe Hurui::Worker::DbIsolation do
           expect(plan.slot_configs[0][:database]).to eq(File.expand_path(File.join(engine_root, "db", "test.sqlite3")))
           expect(plan.slot_configs[1][:database]).to eq(File.expand_path(File.join(engine_root, "db", "test2.sqlite3")))
         end
+      end
+    end
+
+    it "falls back to cloning when TEST_ENV_NUMBER worker databases are not yet provisioned" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "config"))
+        FileUtils.mkdir_p(File.join(dir, "db"))
+        base_db = File.join(dir, "db", "test.sqlite3")
+        File.binwrite(base_db, "SQLite format 3\0test")
+        File.write(File.join(dir, "config", "database.yml"), <<~YAML)
+          test:
+            adapter: sqlite3
+            database: db/test<%= ENV['TEST_ENV_NUMBER'] %>.sqlite3
+        YAML
+
+        fake_conn = Object.new
+        fake_conn.define_singleton_method(:execute) { |_sql| nil }
+        fake_db_cfg = Struct.new(:configuration_hash).new({ adapter: "sqlite3", database: "db/test.sqlite3" })
+        fake_handler = Object.new
+        fake_base = Module.new
+        fake_base.define_singleton_method(:connection_handler) { fake_handler }
+        fake_base.define_singleton_method(:connection_db_config) { fake_db_cfg }
+        fake_base.define_singleton_method(:connection) { fake_conn }
+        fake_ar = Module.new
+        fake_ar.const_set(:Base, fake_base)
+        stub_const("ActiveRecord", fake_ar)
+
+        cfg = Hurui::Config.new(root: dir)
+        plan = described_class.prepare_workers(worker_count: 2, copy_worker_databases: true, config: cfg)
+        expect(plan).not_to be_nil
+        expect(plan.uses_test_env_number).to be(false)
+        expect(plan.sqlite_files.length).to eq(2)
+        described_class.cleanup(plan)
       end
     end
   end

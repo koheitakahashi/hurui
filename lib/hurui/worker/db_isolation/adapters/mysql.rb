@@ -8,7 +8,10 @@ module Hurui
         #
         # @api private
         module Mysql
-          SchemaSnapshot = Data.define(:charset_clause, :base_tables, :views, :table_defs, :table_cols, :non_empty_tables, :view_defs)
+          SchemaSnapshot = Data.define(:charset_clause, :base_tables, :views, :triggers, :table_defs, :table_cols, :non_empty_tables, :view_defs, :trigger_defs)
+          GENERATED_COLUMN_PATTERN = /\b(?:VIRTUAL|STORED|PERSISTENT)\s+GENERATED\b/i
+          VIEW_HEADER_PATTERN = /\ACREATE\s+ALGORITHM=\S+\s+DEFINER=(?:`(?:[^`]|``)*`@`(?:[^`]|``)*`|\S+)\s+SQL\s+SECURITY\s+\S+\s+VIEW/i
+          TRIGGER_HEADER_PATTERN = /\ACREATE\s+DEFINER=(?:`(?:[^`]|``)*`@`(?:[^`]|``)*`|\S+)\s+TRIGGER/i
 
           module_function
 
@@ -31,12 +34,11 @@ module Hurui
               end
             rescue StandardError => error
               logger&.warn("MySQL worker DB cloning skipped (#{error.message}); falling back to shared DB.")
-              partial = WorkerPlan.new(
-                adapter_kind: :mysql, base_config: cfg, slot_configs: {},
-                cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
-              )
-              cleanup(partial, logger: logger)
+              cleanup_partial(cfg, cloned, logger: logger)
               return nil
+            rescue Exception # rubocop:disable Lint/RescueException
+              cleanup_partial(cfg, cloned, logger: logger)
+              raise
             end
 
             WorkerPlan.new(
@@ -47,6 +49,16 @@ module Hurui
               sqlite_files: [],
               uses_test_env_number: false
             )
+          end
+
+          def cleanup_partial(cfg, cloned, logger: nil)
+            return if cloned.empty?
+
+            partial = WorkerPlan.new(
+              adapter_kind: :mysql, base_config: cfg, slot_configs: {},
+              cloned_databases: cloned, sqlite_files: [], uses_test_env_number: false
+            )
+            cleanup(partial, logger: logger)
           end
 
           def cleanup(plan, logger: nil)
@@ -84,9 +96,11 @@ module Hurui
 
             table_defs, table_cols, non_empty = capture_tables(conn, src_q, base_tables)
             view_defs = capture_views(conn, src_q, views)
+            triggers, trigger_defs = capture_triggers(conn, src_q)
             SchemaSnapshot.new(
-              charset_clause: charset_clause, base_tables: base_tables, views: views,
-              table_defs: table_defs, table_cols: table_cols, non_empty_tables: non_empty, view_defs: view_defs
+              charset_clause: charset_clause, base_tables: base_tables, views: views, triggers: triggers,
+              table_defs: table_defs, table_cols: table_cols, non_empty_tables: non_empty,
+              view_defs: view_defs, trigger_defs: trigger_defs
             )
           end
 
@@ -103,7 +117,7 @@ module Hurui
               next unless has_rows
 
               table_cols[tbl] = conn.select_rows("SHOW COLUMNS FROM #{src_q}.#{tbl_q}").filter_map do |col_row|
-                col_row[0] unless col_row[5].to_s.upcase.include?("GENERATED")
+                col_row[0] unless col_row[5].to_s.match?(GENERATED_COLUMN_PATTERN)
               end
             end
 
@@ -113,7 +127,40 @@ module Hurui
           def capture_views(conn, src_q, views)
             views.each_with_object({}) do |vw, acc|
               ddl = conn.select_rows("SHOW CREATE VIEW #{src_q}.#{ident(vw)}").first[1]
-              acc[vw] = ddl.sub(/\ACREATE\s+ALGORITHM=\S+\s+DEFINER=\S+\s+SQL\s+SECURITY\s+\S+\s+VIEW/i, "CREATE VIEW")
+              acc[vw] = ddl.sub(VIEW_HEADER_PATTERN, "CREATE VIEW")
+            end
+          end
+
+          def capture_triggers(conn, src_q)
+            trigger_names = conn.select_rows("SHOW TRIGGERS FROM #{src_q}").filter_map(&:first)
+            trigger_defs = trigger_names.each_with_object({}) do |name, acc|
+              row = conn.select_rows("SHOW CREATE TRIGGER #{src_q}.#{ident(name)}").first
+              ddl = row&.dig(2).to_s
+              acc[name] = ddl.sub(TRIGGER_HEADER_PATTERN, "CREATE TRIGGER") unless ddl.empty?
+            end
+            [trigger_defs.keys, trigger_defs]
+          end
+
+          def create_views(conn, src_q, clone_q, snapshot)
+            pending = snapshot.views.dup
+            until pending.empty?
+              failed = []
+              last_error = nil
+              pending.each do |vw|
+                conn.execute(snapshot.view_defs[vw].gsub("#{src_q}.", "#{clone_q}."))
+              rescue StandardError => error
+                failed << vw
+                last_error = error
+              end
+              raise last_error if failed.length == pending.length
+
+              pending = failed
+            end
+          end
+
+          def create_triggers(conn, src_q, clone_q, snapshot)
+            snapshot.triggers.each do |name|
+              conn.execute(snapshot.trigger_defs[name].gsub("#{src_q}.", "#{clone_q}."))
             end
           end
 
@@ -138,9 +185,8 @@ module Hurui
               conn.execute("INSERT INTO #{clone_q}.#{tbl_q} (#{col_list}) SELECT #{col_list} FROM #{src_q}.#{tbl_q}")
             end
 
-            snapshot.views.each do |vw|
-              conn.execute(snapshot.view_defs[vw].gsub("#{src_q}.", "#{clone_q}."))
-            end
+            create_views(conn, src_q, clone_q, snapshot)
+            create_triggers(conn, src_q, clone_q, snapshot)
           ensure
             begin
               conn.execute("SET FOREIGN_KEY_CHECKS = 1")
