@@ -17,6 +17,7 @@ RSpec.describe "hurui.gemspec packaging" do
       "lib/hurui/reporter/templates/baseline_failure.html.erb",
       "exe/hurui",
       "sig/hurui.rbs",
+      "rbi/hurui.rbi",
       "LICENSE.txt",
       "README.md",
       "CHANGELOG.md"

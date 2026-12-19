@@ -36,10 +36,10 @@ Gem::Specification.new do |spec|
     end
     if tracked && $CHILD_STATUS&.success? && !tracked.empty?
       tracked.split("\x0").select do |file|
-        file.start_with?("lib/", "exe/", "sig/") || %w[LICENSE.txt README.md CHANGELOG.md].include?(file)
+        file.start_with?("lib/", "exe/", "sig/", "rbi/") || %w[LICENSE.txt README.md CHANGELOG.md].include?(file)
       end
     else
-      Dir.glob("{lib,exe,sig}/**/*", base: __dir__).select { |file| File.file?(File.join(__dir__, file)) } +
+      Dir.glob("{lib,exe,sig,rbi}/**/*", base: __dir__).select { |file| File.file?(File.join(__dir__, file)) } +
         %w[LICENSE.txt README.md CHANGELOG.md].select { |file| File.file?(File.join(__dir__, file)) }
     end
   end
