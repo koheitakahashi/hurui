@@ -243,4 +243,37 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     expect(light_override).not_to be_empty
     expect(light_override.map(&:operator).uniq).to eq([:call_to_nil])
   end
+
+  it "warns instead of silently disabling whole methods on typos in # hurui:disable and warns on syntax errors" do
+    require "stringio"
+    err_io = StringIO.new
+    logger = Hurui::Logger.new(io: err_io)
+
+    typo_src = <<~RUBY
+      class TypoDemo
+        # hurui:disable comparison_operater
+        def check(val)
+          val >= 10
+        end
+
+        # hurui:disable -- intentionally skipped
+        def skipped
+          1 + 1
+        end
+      end
+    RUBY
+
+    res = Hurui::SubjectExtractor.extract_with_stats("lib/typo_demo.rb", typo_src, logger: logger)
+    expect(res.subjects.map(&:name)).to eq(["TypoDemo#check"])
+    expect(res.disabled_count).to eq(1)
+    expect(err_io.string).to include("Unknown operator(s)")
+    expect(err_io.string).to include("comparison_operater")
+    expect(err_io.string).to include("comparison_operator")
+
+    syntax_io = StringIO.new
+    syntax_logger = Hurui::Logger.new(io: syntax_io)
+    bad_res = Hurui::SubjectExtractor.extract_with_stats("lib/broken.rb", "def broken(\n", logger: syntax_logger)
+    expect(bad_res.subjects).to be_empty
+    expect(syntax_io.string).to include("Syntax error in lib/broken.rb")
+  end
 end

@@ -44,8 +44,13 @@ RSpec.describe Hurui::CLI do
 
         out2 = StringIO.new
         err2 = StringIO.new
-        expect(described_class.new(["init"], stdout: out2, stderr: err2).run).to eq(1)
+        expect(described_class.new(["init"], stdout: out2, stderr: err2).run).to eq(2)
         expect(err2.string).to include("already exists")
+
+        out_extra = StringIO.new
+        err_extra = StringIO.new
+        expect(described_class.new(%w[init unexpected_arg], stdout: out_extra, stderr: err_extra).run).to eq(2)
+        expect(err_extra.string).to include("unexpected argument")
 
         out_force = StringIO.new
         expect(described_class.new(["init", "--force"], stdout: out_force).run).to eq(0)
@@ -58,7 +63,7 @@ RSpec.describe Hurui::CLI do
     end
   end
 
-  it "clears cached verdict files via `hurui cache clear`" do
+  it "clears cached verdict files via `hurui cache clear` with default, --cache-dir, and -c options" do
     Dir.mktmpdir do |dir|
       Dir.chdir(dir) do
         FileUtils.mkdir_p(".hurui/cache")
@@ -67,7 +72,90 @@ RSpec.describe Hurui::CLI do
         expect(described_class.new(%w[cache clear], stdout: out).run).to eq(0)
         expect(out.string).to include("Cleared 1 cached file(s)")
         expect(Dir.glob(".hurui/cache/*.json")).to be_empty
+
+        FileUtils.mkdir_p("tmp/custom_cache")
+        File.write("tmp/custom_cache/def.json", "{}")
+        out_dir = StringIO.new
+        expect(described_class.new(%w[cache clear --cache-dir tmp/custom_cache], stdout: out_dir).run).to eq(0)
+        expect(out_dir.string).to include("Cleared 1 cached file(s) from tmp/custom_cache")
+        expect(Dir.glob("tmp/custom_cache/*.json")).to be_empty
+
+        FileUtils.mkdir_p("tmp/yaml_cache")
+        File.write("tmp/yaml_cache/ghi.json", "{}")
+        File.write("custom.yml", "cache_dir: tmp/yaml_cache\n")
+        out_cfg = StringIO.new
+        expect(described_class.new(%w[cache clear -c custom.yml], stdout: out_cfg).run).to eq(0)
+        expect(out_cfg.string).to include("Cleared 1 cached file(s) from tmp/yaml_cache")
+        expect(Dir.glob("tmp/yaml_cache/*.json")).to be_empty
       end
+    end
+  end
+
+  it "exits 0 with an empty report when --since or --exclude matches zero target files" do
+    Dir.mktmpdir do |dir|
+      Dir.chdir(dir) do
+        FileUtils.mkdir_p("lib")
+        File.write("lib/sample.rb", "class Sample; def val; 1; end; end\n")
+        system("git", "init", "-q")
+        system("git", "add", ".")
+        system("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+
+        out_since = StringIO.new
+        err_since = StringIO.new
+        expect(described_class.new(%w[run --since HEAD --no-progress], stdout: out_since, stderr: err_since).run).to eq(0)
+        expect(out_since.string).to include("PASS")
+
+        out_excl = StringIO.new
+        err_excl = StringIO.new
+        expect(described_class.new(%w[run lib/sample.rb --exclude lib/** --no-progress], stdout: out_excl, stderr: err_excl).run).to eq(0)
+        expect(out_excl.string).to include("PASS")
+      end
+    end
+  end
+
+  it "validates targets, line ranges, and format in `hurui subjects`" do
+    Dir.mktmpdir do |dir|
+      Dir.chdir(dir) do
+        FileUtils.mkdir_p("lib")
+        File.write("lib/demo.rb", <<~RUBY)
+          class Demo
+            def first_method
+              1 + 1
+            end
+
+            def second_method
+              2 + 2
+            end
+          end
+        RUBY
+
+        out_range = StringIO.new
+        expect(described_class.new(%w[subjects lib/demo.rb:6-8], stdout: out_range).run).to eq(0)
+        expect(out_range.string).to include("Demo#second_method")
+        expect(out_range.string).not_to include("Demo#first_method")
+
+        err_missing = StringIO.new
+        expect(described_class.new(%w[subjects lib/missing.rb], stderr: err_missing).run).to eq(2)
+        expect(err_missing.string).to include("Target file not found")
+
+        err_fmt = StringIO.new
+        expect(described_class.new(%w[subjects --format html lib/demo.rb], stderr: err_fmt).run).to eq(2)
+        expect(err_fmt.string).to include("Unsupported format")
+      end
+    end
+  end
+
+  it "resolves --output relative to configured root" do
+    Dir.mktmpdir do |dir|
+      sub = File.join(dir, "app_root")
+      FileUtils.mkdir_p(File.join(sub, "lib"))
+      File.write(File.join(sub, "lib/empty.rb"), "class Empty; end\n")
+      yaml_path = File.join(dir, "hurui.yml")
+      File.write(yaml_path, "root: #{sub}\n")
+
+      out = StringIO.new
+      expect(described_class.new(["run", "-c", yaml_path, "lib/empty.rb", "--format", "json", "--output", "tmp/out.json", "--no-progress"], stdout: out).run).to eq(0)
+      expect(File.exist?(File.join(sub, "tmp/out.json"))).to be(true)
     end
   end
 

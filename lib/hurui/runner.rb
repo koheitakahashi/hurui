@@ -26,12 +26,16 @@ module Hurui
       subjects = []
       @config.target_files.each do |file|
         full = @config.resolve_in_root(file)
-        next unless File.exist?(full)
+        raise Hurui::Error, "Target file not found: #{file}" unless File.exist?(full)
 
         source = File.read(full)
         index = SourceIndex.new(source)
-        SubjectExtractor.extract(file, source, source_index: index).each do |subj|
-          subjects << subj if @config.subject_matches_target?(subj)
+        file_ranges = @config.line_ranges[file]
+        SubjectExtractor.extract(file, source, source_index: index, logger: @logger).each do |subj|
+          next unless @config.subject_matches_target?(subj)
+          next unless subject_in_line_ranges?(subj, file_ranges)
+
+          subjects << subj
         end
       end
       subjects
@@ -76,6 +80,12 @@ module Hurui
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
+    def subject_in_line_ranges?(subject, line_ranges)
+      return true if line_ranges.nil? || line_ranges.empty?
+
+      line_ranges.any? { |range| range.begin <= subject.end_line && subject.start_line <= range.end }
+    end
+
     def plan_mutations
       spec_resolver = SpecResolver.new(@config)
       cache = @config.incremental? ? Cache.new(dir: @config.cache_dir, config: @config, logger: @logger) : nil
@@ -118,7 +128,7 @@ module Hurui
       ctx.sources_by_file[file] = source
       ctx.source_indices[file] = index
 
-      extraction = SubjectExtractor.extract_with_stats(file, source, source_index: index)
+      extraction = SubjectExtractor.extract_with_stats(file, source, source_index: index, logger: @logger)
       ctx.disabled_count += extraction.disabled_count
       subjects = extraction.subjects.select { |subj| @config.subject_matches_target?(subj) }
       ctx.subjects_by_file[file] = subjects

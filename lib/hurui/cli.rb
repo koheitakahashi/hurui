@@ -101,9 +101,14 @@ module Hurui
         return 0
       end
 
+      unless @argv.empty?
+        @stderr.puts "hurui: unexpected argument(s) for init: #{@argv.join(" ")}"
+        return 2
+      end
+
       if File.exist?(path) && !force
         @stderr.puts "#{path} already exists (pass --force to overwrite)."
-        return 1
+        return 2
       end
 
       FileUtils.mkdir_p(File.dirname(path)) unless File.dirname(path) == "."
@@ -124,12 +129,12 @@ module Hurui
         return 2
       end
 
-      opts = {}
+      cache_opts = {}
       show_help = false
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: hurui cache clear [options]"
-        opts.on("-c", "--config FILE", "Path to YAML configuration file") { |val| opts[:config_file] = val }
-        opts.on("--cache-dir DIR", "Cache directory to clear") { |val| opts[:cache_dir] = val }
+        opts.on("-c", "--config FILE", "Path to YAML configuration file") { |val| cache_opts[:config_file] = val }
+        opts.on("--cache-dir DIR", "Cache directory to clear") { |val| cache_opts[:cache_dir] = val }
         opts.on("-h", "--help", "Show this help") { show_help = true }
       end
       parser.parse!(@argv)
@@ -139,15 +144,17 @@ module Hurui
         return 0
       end
 
-      config = Config.new(**opts)
+      config = Config.new(**cache_opts)
       removed = Cache.new(dir: config.cache_dir, config: config).clear!
       @stdout.puts "Cleared #{removed} cached file(s) from #{config.cache_dir}"
       0
     end
 
     def run_subjects
-      config = parse_run_config(banner: "Usage: hurui subjects [options] [files...]")
+      config, _targets_specified = parse_run_config(banner: "Usage: hurui subjects [options] [files...]")
       return 0 if config == :early_exit
+
+      raise ConfigurationError, "Unsupported format '#{config.format}' for `subjects` command. Expected one of: text, json" unless %i[text json].include?(config.format)
 
       subjects = Runner.new(config: config, stderr: @stderr).extract_subjects
       if config.json?
@@ -163,10 +170,10 @@ module Hurui
     end
 
     def run_mutations
-      config = parse_run_config(banner: "Usage: hurui [run|subjects|init|cache|version|help] [options] [files...]")
+      config, targets_specified = parse_run_config(banner: "Usage: hurui [run|subjects|init|cache|version|help] [options] [files...]")
       return 0 if config == :early_exit
 
-      if config.target_files.empty?
+      if config.target_files.empty? && !targets_specified && config.since.nil?
         @stderr.puts "hurui: no target files specified (pass files, directories, or --since REF)."
         return 2
       end
@@ -182,9 +189,10 @@ module Hurui
     def write_report(config, report)
       reporter = Reporter.fetch(config.format, config: config)
       if config.output
+        output_path = config.resolve_in_root(config.output)
         output_text = render_report(reporter, report, io: nil)
-        FileUtils.mkdir_p(File.dirname(config.output)) unless File.dirname(config.output) == "."
-        File.write(config.output, output_text)
+        FileUtils.mkdir_p(File.dirname(output_path)) unless File.dirname(output_path) == "."
+        File.write(output_path, output_text)
         @stdout.puts "Wrote #{config.format} report to #{config.output}" unless config.quiet?
       else
         output_text = render_report(reporter, report, io: @stdout)
@@ -230,7 +238,8 @@ module Hurui
 
       read_stdin_files(files) if flags[:read_stdin]
       apply_array_opts!(opts_hash, files, spec_files, exclude_patterns, skip_sites, targets, enable_ops, disable_ops)
-      Config.new(**opts_hash)
+      targets_specified = !files.empty? || !opts_hash[:since].nil?
+      [Config.new(**opts_hash), targets_specified]
     end
 
     def handle_early_exit(kind, parser)
