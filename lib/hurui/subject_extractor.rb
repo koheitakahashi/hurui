@@ -280,7 +280,7 @@ module Hurui
         lv_collector = LocalVarCollector.new
         body&.accept(lv_collector)
 
-        Subject.new(
+        ExtractedSubject.new(
           file_path: @file_path,
           namespace: @namespace_stack.join("::"),
           lexical_nesting: @nesting_stack.dup,

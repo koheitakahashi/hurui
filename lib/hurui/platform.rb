@@ -1,11 +1,33 @@
 # frozen_string_literal: true
 
+require "etc"
+
 module Hurui
   # Platform capability checks and process-group lifecycle helpers shared across runner and worker pool.
   #
   # @api private
   module Platform
     module_function
+
+    def default_jobs
+      if RUBY_PLATFORM.include?("darwin")
+        p_cores = darwin_perf_cores
+        return [p_cores, 1].max if p_cores&.positive?
+      end
+
+      [Etc.nprocessors, 1].max
+    end
+
+    def darwin_perf_cores
+      return @darwin_perf_cores if defined?(@darwin_perf_cores)
+
+      @darwin_perf_cores = begin
+        out = IO.popen(["/usr/sbin/sysctl", "-n", "hw.perflevel0.physicalcpu"], err: File::NULL, &:read)
+        Integer(out.to_s.strip, exception: false)
+      rescue StandardError
+        nil
+      end
+    end
 
     def ensure_fork_supported!
       return if Process.respond_to?(:fork)

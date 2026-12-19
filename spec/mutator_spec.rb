@@ -112,7 +112,7 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
     end
     expect(muts.any? { |mutation| mutation.operator == :string_literal }).to be(true)
 
-    skipped = Hurui::Mutator.generate(subj, heredoc_src, source_index: h_index, skip_heredoc_literals: true)
+    skipped = Hurui::Mutator.generate(subj, heredoc_src, source_index: h_index, skip_sites: [:heredocs])
     expect(skipped.none? { |mutation| mutation.operator == :string_literal }).to be(true)
   end
 
@@ -230,7 +230,8 @@ RSpec.describe "Hurui::SubjectExtractor and Hurui::Mutator" do
 
     Hurui.register_operator(:custom_noop_test) do |def_node, ctx|
       expect(ctx).to be_a(Hurui::Mutator::Context)
-      expect(ctx.subject).to eq(tier)
+      expect(ctx.subject).to be_a(Hurui::Subject)
+      expect(ctx.subject).to eq(tier.to_public_subject)
       expect(ctx.source).to eq(source)
       ctx.emit_node(def_node.body, "999", whole_body: true)
     end

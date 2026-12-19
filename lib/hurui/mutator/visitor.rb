@@ -71,7 +71,7 @@ module Hurui
         return if opening.nil? || node.unescaped.empty?
 
         if opening.start_with?("<<")
-          return if @mutator.skip_heredoc_literals?
+          return if @mutator.skip_site?(:heredocs)
 
           content_loc = node.content_loc
           emit_loc(:string_literal, content_loc, "") if content_loc && !content_loc.slice.empty?

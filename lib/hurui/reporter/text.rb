@@ -6,13 +6,13 @@ module Hurui
     #
     # @api public
     class Text < Base
-      def render(report, io: nil)
-        use_color = @config.color?(io: io)
-        return render_baseline_failure(report, use_color) if report.baseline_failed
+      def render(report, color: false)
+        use_color = color ? true : false
+        return render_baseline_failure(report, use_color) if report.baseline_failed?
 
         lines = build_header_lines(report, use_color)
         append_findings(lines, report, use_color)
-        append_killed(lines, report, use_color) if @config.include_killed?
+        append_killed(lines, report, use_color) if @config.reporting.include_killed?
         append_failure_footer(lines, report, use_color)
         "#{lines.join("\n")}\n"
       end
@@ -33,7 +33,7 @@ module Hurui
 
       def build_header_lines(report, use_color)
         pct = formatted_score(report)
-        passed = report.passed?(min_score: @config.min_score)
+        passed = report.passed?
         status_label = colorize(passed ? "PASS" : "FAIL", :bold, passed ? :green : :red, enabled: use_color)
         mps = report.mutations_per_second
         mps_str = mps >= 10.0 ? format("%.0f", mps) : format("%.2f", mps)
@@ -55,7 +55,11 @@ module Hurui
         lines << "Cached: #{report.cached_count} mutations (incremental)" if report.cached_count.positive?
         lines << "Disabled: #{report.disabled_count} method(s) (# hurui:disable)" if report.disabled_count.positive?
         lines << "Unresolved: #{report.unresolved} mutations (no matching spec)" if report.unresolved.positive?
-        lines << colorize("Stopped early: --fail-fast threshold (#{@config.fail_fast}) reached.", :yellow, enabled: use_color) if report.fail_fast_triggered?
+        if report.fail_fast_triggered?
+          limit = report.fail_fast_limit || @config.fail_fast
+          suffix = limit ? " (#{limit})" : ""
+          lines << colorize("Stopped early: --fail-fast threshold#{suffix} reached.", :yellow, enabled: use_color)
+        end
         lines
       end
 
@@ -121,13 +125,13 @@ module Hurui
       end
 
       def append_failure_footer(lines, report, use_color)
-        return if report.passed?(min_score: @config.min_score)
+        return if report.passed?
 
-        if @config.min_score.positive? && report.score < @config.min_score
+        if report.min_score.positive? && report.score < report.min_score
           lines << ""
           msg = format(
             "Minimum score %<min>.2f%% not met (actual: %<actual>.2f%%).",
-            min: @config.min_score * 100.0,
+            min: report.min_score * 100.0,
             actual: report.score * 100.0
           )
           lines << colorize(msg, :red, enabled: use_color)
@@ -136,7 +140,7 @@ module Hurui
           lines << colorize("#{report.errors} mutation(s) errored during execution.", :red, enabled: use_color)
         elsif report.total.positive? && report.denominator.zero? && report.unresolved.positive?
           lines << ""
-          lines << colorize("No matching spec files resolved for any mutation (pass --spec, spec_mappings, or --fallback-full-suite).", :red, enabled: use_color)
+          lines << colorize("No matching spec files resolved for any mutation (pass --spec, specs.mappings, or --fallback-full-suite).", :red, enabled: use_color)
         end
       end
     end

@@ -12,20 +12,20 @@ module Hurui
     class Html < Base
       def structured? = true
 
-      def render(report, io: nil)
-        _ = io
-        return render_baseline_failure(report) if report.baseline_failed
+      def render(report, color: false)
+        _ = color
+        return render_baseline_failure(report) if report.baseline_failed?
 
         pct = formatted_score(report)
-        passed = report.passed?(min_score: @config.min_score)
+        passed = report.passed?
         badge_class = passed ? "badge-pass" : "badge-fail"
         badge_text = passed ? "PASS" : "FAIL"
         actionable_count = report.total - report.killed - report.timeouts
         issues_count = report.timeouts + report.errors + report.unresolved
-        visible_results = @config.include_killed? ? report.results : notable_results(report)
+        visible_results = @config.reporting.include_killed? ? report.results : notable_results(report)
         cards_html = visible_results.map { |res| render_card(res, report) }.join("\n")
-        killed_button = @config.include_killed? ? %(<button class="btn" data-filter="killed">Killed (#{report.killed})</button>) : ""
-        killed_note = if !@config.include_killed? && report.killed.positive?
+        killed_button = @config.reporting.include_killed? ? %(<button class="btn" data-filter="killed">Killed (#{report.killed})</button>) : ""
+        killed_note = if !@config.reporting.include_killed? && report.killed.positive?
                         %(<div class="meta">#{report.killed} killed mutation(s) omitted (pass <code>--include-killed</code> to embed them).</div>)
                       else
                         ""
@@ -117,7 +117,9 @@ module Hurui
       def render_banner(report)
         return "" unless report.fail_fast_triggered?
 
-        %(<section class="banner banner-warn">Stopped early: <code>--fail-fast</code> threshold (#{@config.fail_fast}) reached.</section>)
+        limit = report.fail_fast_limit || @config.fail_fast
+        suffix = limit ? " (#{limit})" : ""
+        %(<section class="banner banner-warn">Stopped early: <code>--fail-fast</code> threshold#{suffix} reached.</section>)
       end
 
       def render_card(res, report)

@@ -11,6 +11,7 @@ module Hurui
       @stderr = stderr
       @logger = Logger.new(io: stderr, debug: config.debug?, quiet: config.quiet?)
       @integration = integration
+      PluginLoader.load!(config.require, root: config.root) unless config.require.empty?
       @planner = Planner.new(config: config, logger: @logger)
     end
 
@@ -48,6 +49,7 @@ module Hurui
         disabled_count: ctx.disabled_count,
         cached_count: ctx.cached_count,
         fail_fast_triggered: fail_fast_triggered,
+        fail_fast_limit: @config.fail_fast,
         min_score: @config.min_score
       )
     end
@@ -111,7 +113,7 @@ module Hurui
     end
 
     def filter_uncovered(runner, ctx)
-      return [[], ctx.all_mutations] unless @config.skip_uncovered? && runner.coverage_available? && !@config.probe_first?
+      return [[], ctx.all_mutations] unless @config.mutation.skip_uncovered? && runner.coverage_available? && !@config.mutation.probe_first?
 
       uncovered = []
       runnable = []
@@ -134,7 +136,7 @@ module Hurui
       installed_ids = Schemata.install!(merged_plan, mutations_by_id: mutations_by_id, logger: @logger, root: @config.root)
 
       begin
-        worker_count = [@config.jobs, runnable_mutations.length].min
+        worker_count = [@config.effective_jobs, runnable_mutations.length].min
         timeout_sec = @config.effective_timeout(runner.baseline_duration, worker_count: worker_count)
 
         pool = WorkerPool.new(
@@ -206,7 +208,7 @@ module Hurui
         render_progress(done, total) if show_progress && (done == total || (done % 10).zero?)
       end
 
-      unless @config.probe_first?
+      unless @config.mutation.probe_first?
         res = pool.execute(all_mutations, &progress_cb)
         @stderr.puts if show_progress
         return res

@@ -38,9 +38,13 @@ module Hurui
   def self.register_operator: (Symbol | String name, ?untyped callable) ?{ (untyped, Mutator::Context) -> void } -> Symbol
   def self.unregister_operator: (Symbol | String name) -> untyped
 
+  module PluginLoader
+    def self.load!: (Array[String]? entries, ?root: String?) -> void
+    def self.load_single!: (String entry, ?root: String?) -> void
+  end
+
   class ConfigLoader
     DEFAULT_FILES: Array[String]
-    KEY_ALIASES: Hash[Symbol, Symbol]
 
     def self.load: (?String? explicit_path, ?root: String?) -> Hash[Symbol, untyped]
     def initialize: (?root: String?) -> void
@@ -58,7 +62,6 @@ module Hurui
       ?line_ranges: Hash[String, Array[Range[Integer | Float]]],
       ?since: String?,
       ?exclude: Array[String],
-      ?git_exclude: Array[String]?,
       ?root: String?
     ) -> Result
 
@@ -67,8 +70,7 @@ module Hurui
       entries: Array[String],
       ?line_ranges: Hash[String, Array[Range[Integer | Float]]],
       ?since: String?,
-      ?exclude: Array[String],
-      ?git_exclude: Array[String]?,
+      ?exclude: Array[String]
     ) -> Result
     def excluded_path?: (String path, Array[String] exclude_patterns) -> bool
   end
@@ -77,79 +79,139 @@ module Hurui
     class OutputTarget < Data
       attr_reader format: Symbol
       attr_reader output: String?
+
+      def to_spec_entry: () -> (Symbol | String)
     end
+
+    class Mutation < Data
+      attr_reader profile: Symbol
+      attr_reader enable_operators: Array[Symbol]
+      attr_reader disable_operators: Array[Symbol]
+      attr_reader skip_sites: Array[Symbol]
+      attr_reader skip_uncovered: bool
+      attr_reader probe_first: bool
+
+      def light?: () -> bool
+      def strict?: () -> bool
+      def skip_uncovered?: () -> bool
+      def probe_first?: () -> bool
+      def skip_site?: (Symbol | String name) -> bool
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    class Specs < Data
+      attr_reader preload: String | false | nil
+      attr_reader mappings: Hash[String, Array[String]]
+      attr_reader pattern: String?
+      attr_reader fallback_full_suite: bool
+
+      def fallback_full_suite?: () -> bool
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    class Reporting < Data
+      attr_reader formats: Array[OutputTarget]
+      attr_reader suggest_tests: bool
+      attr_reader include_killed: bool
+      attr_reader progress: bool
+      attr_reader color: bool | Symbol
+
+      def format: () -> Symbol
+      def output_targets: () -> Array[OutputTarget]
+      def suggest_tests?: () -> bool
+      def include_killed?: () -> bool
+      def progress?: () -> bool
+      def json?: () -> bool
+      def html?: () -> bool
+      def github?: () -> bool
+      def text?: () -> bool
+      def color?: (?io: untyped) -> bool
+      def to_config_hash: () -> Hash[Symbol, untyped]
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    class Timeout < Data
+      DEFAULT_FLOOR: Float
+      DEFAULT_CEILING: Float
+
+      attr_reader seconds: Float?
+      attr_reader factor: Float
+
+      def effective_seconds: (?Float? baseline_sec, ?worker_count: Integer) -> Float
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    class Database < Data
+      attr_reader copy_workers: bool
+      attr_reader pg_maintenance_db: String
+      attr_reader sqlite_tmp_dir: String?
+
+      def copy_workers?: () -> bool
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    class Cache < Data
+      attr_reader enabled: bool
+      attr_reader dir: String
+
+      def enabled?: () -> bool
+      def to_h: () -> Hash[Symbol, untyped]
+    end
+
+    CONFIG_FILES: Array[String]
+    VALID_PROFILES: Array[Symbol]
+    VALID_SKIP_SITES: Array[Symbol]
+    SECTION_KEYS: Array[Symbol]
+    KNOWN_KEYS: Array[Symbol]
 
     attr_reader root: String?
     attr_reader require: Array[String]
-    attr_reader target_files: Array[String]
+    attr_reader include: Array[String]
     attr_reader exclude: Array[String]
-    attr_reader git_exclude: Array[String]?
-    attr_reader spec_files: Array[String]
-    attr_reader spec_mappings: Hash[String, Array[String]]
-    attr_reader spec_pattern: String?
+    attr_reader min_score: Float
+    attr_reader jobs: Integer?
+    attr_reader fail_fast: Integer?
+    attr_reader target_files: Array[String]
+    attr_reader line_ranges: Hash[String, Array[Range[Integer | Float]]]
     attr_reader since: String?
     attr_reader targets: Array[String]
-    attr_reader preload: String | false | nil
-    attr_reader jobs: Integer
-    attr_reader timeout: Float?
-    attr_reader timeout_factor: Float
-    attr_reader timeout_floor: Float
-    attr_reader timeout_ceiling: Float
-    attr_reader format: Symbol
-    attr_reader formats: Array[OutputTarget]?
-    attr_reader output: String?
-    attr_reader min_score: Float
-    attr_reader fail_fast: Integer?
-    attr_reader profile: Symbol
-    attr_reader enable_operators: Array[Symbol]
-    attr_reader disable_operators: Array[Symbol]
-    attr_reader skip_sites: Array[Symbol]
-    attr_reader cache_dir: String
-    attr_reader pg_maintenance_db: String
-    attr_reader sqlite_tmp_dir: String?
-    attr_reader color: bool | Symbol
-    attr_reader line_ranges: Hash[String, Array[Range[Integer | Float]]]
-    attr_reader config_file: String?
+    attr_reader spec_files: Array[String]
+    attr_reader baseline: bool
+    attr_reader debug: bool
+    attr_reader quiet: bool
+    attr_reader mutation: Mutation
+    attr_reader specs: Specs
+    attr_reader reporting: Reporting
+    attr_reader timeout: Timeout
+    attr_reader database: Database
+    attr_reader cache: Cache
 
-    def self.load: (?String? config_file, **untyped options) -> Config
+    def self.load: (?String? config_file, ?skip_config_file: bool, **untyped options) -> Config
     def initialize: (**untyped options) -> void
     def with: (**untyped overrides) -> Config
     def to_h: () -> Hash[Symbol, untyped]
+    def ==: (untyped other) -> bool
+    def eql?: (untyped other) -> bool
+    def hash: () -> Integer
     def resolve_targets: () -> TargetResolver::Result
+    def effective_jobs: () -> Integer
     def output_targets: () -> Array[OutputTarget]
-    def target: () -> String?
-    def light?: () -> bool
-    def strict?: () -> bool
-    def skip_uncovered?: () -> bool
-    def skip_heredoc_literals?: () -> bool
-    def probe_first?: () -> bool
-    def incremental?: () -> bool
     def baseline?: () -> bool
-    def stop_on_kill?: () -> bool
-    def fallback_to_full_suite?: () -> bool
-    def copy_worker_databases?: () -> bool
-    def suggest_tests?: () -> bool
-    def progress?: () -> bool
-    def include_killed?: () -> bool
-    def verbose?: () -> bool
     def debug?: () -> bool
     def quiet?: () -> bool
-    def json?: () -> bool
-    def html?: () -> bool
-    def github?: () -> bool
-    def text?: () -> bool
-    def color?: (?io: untyped) -> bool
+    def progress?: () -> bool
     def excluded_path?: (String path) -> bool
     def effective_preload: () -> String?
     def effective_timeout: (?Float? baseline_sec, ?worker_count: Integer) -> Float
-    def subject_matches_target?: (Subject subject) -> bool
+    def subject_matches_target?: (untyped subject) -> bool
     def resolve_in_root: (String? path) -> String?
   end
 
-  class Subject
+  class Subject < Data
     attr_reader file_path: String
     attr_reader namespace: String
     attr_reader method_name: String
+    attr_reader singleton: bool
     attr_reader visibility: Symbol
     attr_reader start_line: Integer
     attr_reader end_line: Integer
@@ -157,9 +219,6 @@ module Hurui
 
     def name: () -> String
     def singleton?: () -> bool
-    def endless?: () -> bool
-    def rescue_clause?: () -> bool
-    def empty_body?: () -> bool
     def line_range: () -> Range[Integer]
   end
 
@@ -191,6 +250,7 @@ module Hurui
       def self.names: () -> Array[Symbol]
       def self.register: (Symbol | String name, ?untyped callable) ?{ (untyped, Context) -> void } -> Symbol
       def self.unregister: (Symbol | String name) -> untyped
+      def self.reset!: () -> void
     end
   end
 
@@ -233,12 +293,12 @@ module Hurui
     attr_reader results: Array[MutationResult]
     attr_reader duration: Float
     attr_reader phases: Hash[Symbol, Float]
-    attr_reader source_indices: Hash[String, untyped]
     attr_reader baseline_failed: bool
     attr_reader baseline_error: String?
     attr_reader disabled_count: Integer
     attr_reader cached_count: Integer
     attr_reader fail_fast_triggered: bool
+    attr_reader fail_fast_limit: Integer?
     attr_reader min_score: Float
 
     def total: () -> Integer
@@ -254,13 +314,14 @@ module Hurui
     def error_results: () -> Array[MutationResult]
     def unresolved_results: () -> Array[MutationResult]
     def killed_results: () -> Array[MutationResult]
+    def diff_for: (Mutation mutation) -> String?
     def denominator: () -> Integer
     def score: () -> Float
     def mutations_per_second: () -> Float
     def passed?: (?min_score: Float) -> bool
     def fail_fast_triggered?: () -> bool
     def baseline_failed?: () -> bool
-    def to_h: () -> Hash[Symbol, untyped]
+    def to_h: (?include_killed: bool, ?include_diff: bool, ?include_suggestion: bool) -> Hash[Symbol, untyped]
   end
 
   class Runner
@@ -300,14 +361,12 @@ module Hurui
       attr_reader examples_run: Integer
       attr_reader duration: Float
       attr_reader error_message: String?
-
-      def []: (Symbol key) -> untyped
     end
 
     class Base
       def load_specs: (Array[String] spec_files) -> Integer
       def run_baseline_isolated: (target_files: Array[String]) -> bool
-      def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> (MutationOutcome | Hash[Symbol, untyped])
+      def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> MutationOutcome
       def covered_mutation?: (Mutation mutation, spec_files: Array[String]) -> bool
       def coverage_available?: () -> bool
       def baseline_duration: () -> Float
@@ -326,6 +385,7 @@ module Hurui
     module Registry
       def self.register: (Symbol | String name, untyped klass) -> Symbol
       def self.unregister: (Symbol | String name) -> untyped
+      def self.reset!: () -> void
       def self.formats: () -> Array[Symbol]
       def self.registered?: (Symbol | String name) -> bool
       def self.fetch: (Symbol | String name, config: Config) -> Base
@@ -334,7 +394,7 @@ module Hurui
     class Base
       attr_reader config: Config
       def initialize: (config: Config) -> void
-      def render: (RunReport report, ?io: untyped) -> String
+      def render: (RunReport report, ?color: bool) -> String
       def structured?: () -> bool
       def quiet_suppressible?: () -> bool
     end

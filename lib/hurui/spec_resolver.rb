@@ -61,7 +61,7 @@ module Hurui
 
     def resolve_mapped_specs(norm)
       matched = []
-      @config.spec_mappings.each do |pattern, targets|
+      @config.specs.mappings.each do |pattern, targets|
         next unless mapping_matches?(pattern, norm)
 
         matched.concat(expand_entries(targets))
@@ -84,7 +84,7 @@ module Hurui
     end
 
     def resolve_full_suite_fallback
-      return [] unless @config.fallback_to_full_suite?
+      return [] unless @config.specs.fallback_full_suite?
 
       pattern = resolve_in_root("spec/**/*_spec.rb")
       all = Dir.glob(pattern).map { |file| relative_to_root(file) }
@@ -159,15 +159,15 @@ module Hurui
     end
 
     def apply_pattern(files)
-      return files unless @config.spec_pattern
+      return files unless @config.specs.pattern
 
       files.select { |file| matches_pattern?(file) }
     end
 
     def matches_pattern?(path)
-      return true unless @config.spec_pattern
+      return true unless @config.specs.pattern
 
-      File.fnmatch?(@config.spec_pattern, path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
+      File.fnmatch?(@config.specs.pattern, path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
     end
 
     def resolve_in_root(path) = PathUtils.resolve_in_root(path, root: @root)

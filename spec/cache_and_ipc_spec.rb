@@ -57,7 +57,7 @@ RSpec.describe "Phase 1 Cache, IPC, and signal safety" do
           )
         end
 
-        cfg = Hurui::Config.new(root: dir, probe_first: true)
+        cfg = Hurui::Config.new(root: dir, mutation: { probe_first: true })
         cache = described_class.new(dir: File.join(dir, "cache"), config: cfg)
         key = cache.subject_key(subj, src, [])
         cache.store(key, results_run1, subject_start_offset: subj.start_offset)

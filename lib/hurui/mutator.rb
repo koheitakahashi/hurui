@@ -13,20 +13,6 @@ module Hurui
   #
   # @api private
   class Mutator
-    COMPARISON_SWAPS = Operators::COMPARISON_SWAPS
-    ARITHMETIC_SWAPS = Operators::ARITHMETIC_SWAPS
-    COMPOUND_OP_SWAPS = Operators::COMPOUND_OP_SWAPS
-    METHOD_NAME_SWAPS = Operators::METHOD_NAME_SWAPS
-    CHAIN_REMOVALS = Operators::CHAIN_REMOVALS
-    BANG_METHODS = Operators::BANG_METHODS
-    LOGGING_METHODS = Operators::LOGGING_METHODS
-    DEBUG_OUTPUT_METHODS = Operators::DEBUG_OUTPUT_METHODS
-    ERROR_RAISE_METHODS = Operators::ERROR_RAISE_METHODS
-    REQUIRE_METHODS = Operators::REQUIRE_METHODS
-    SORBET_VALUE_FIRST_METHODS = Operators::SORBET_VALUE_FIRST_METHODS
-    SORBET_SKIP_ALL_METHODS = Operators::SORBET_SKIP_ALL_METHODS
-    SAFE_SYNTAX_OPERATORS = Operators::SAFE_SYNTAX
-
     def self.operator_names
       Operators.names
     end
@@ -47,7 +33,6 @@ module Hurui
       id_counter: nil,
       light: false,
       skip_sites: [],
-      skip_heredoc_literals: false,
       probe_first: false,
       enable_operators: [],
       disable_operators: []
@@ -60,7 +45,6 @@ module Hurui
         id_counter: id_counter,
         light: light,
         skip_sites: skip_sites,
-        skip_heredoc_literals: skip_heredoc_literals,
         probe_first: probe_first,
         enable_operators: enable_operators,
         disable_operators: disable_operators
@@ -75,7 +59,6 @@ module Hurui
       id_counter: nil,
       light: false,
       skip_sites: [],
-      skip_heredoc_literals: false,
       probe_first: false,
       enable_operators: [],
       disable_operators: []
@@ -87,7 +70,6 @@ module Hurui
       @id_counter = id_counter || [0]
       @light = light
       @skip_sites = skip_sites.to_h { |site| [site.to_sym, true] }
-      @skip_heredoc_literals = skip_heredoc_literals
       @probe_first = probe_first
       @enabled_set = build_enabled_set(enable_operators)
       @disabled_set = build_disabled_set(disable_operators, subject.disabled_operators)
@@ -103,7 +85,6 @@ module Hurui
     def light? = @light
     def thorough? = !@light
     def skip_site?(name) = @skip_sites.key?(name.to_sym)
-    def skip_heredoc_literals? = @skip_heredoc_literals
 
     def operator_enabled?(operator)
       op = operator.to_sym
@@ -178,7 +159,7 @@ module Hurui
     end
 
     def syntax_and_dedup_valid?(operator, offset, length, replacement)
-      return true if !@may_contain_heredoc && SAFE_SYNTAX_OPERATORS.key?(operator)
+      return true if !@may_contain_heredoc && Operators::SAFE_SYNTAX.key?(operator)
 
       @def_slice ||= @source.byteslice(@def_start, @subject.end_offset - @def_start)
       mut_def = SourceSplice.apply(@def_slice, offset - @def_start, length, replacement)
@@ -226,10 +207,13 @@ module Hurui
     end
 
     def run_custom_operators(def_node)
+      return if Operators.custom_operator_entries.empty?
+
+      public_subject = @subject.respond_to?(:to_public_subject) ? @subject.to_public_subject : @subject
       Operators.custom_operator_entries.each do |op_name, handler|
         next unless operator_enabled?(op_name)
 
-        context = Context.new(mutator: self, subject: @subject, source: @source, operator: op_name)
+        context = Context.new(mutator: self, subject: public_subject, source: @source, operator: op_name)
         handler.call(def_node, context)
       end
     end

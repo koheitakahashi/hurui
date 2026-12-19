@@ -34,7 +34,7 @@ module Hurui
           next unless @config.subject_matches_target?(subj)
           next unless subject_in_line_ranges?(subj, file_ranges)
 
-          subjects << subj
+          subjects << subj.to_public_subject
         end
       end
       subjects
@@ -43,7 +43,7 @@ module Hurui
     def build
       resolved = @config.resolve_targets
       spec_resolver = SpecResolver.new(@config)
-      cache = @config.incremental? ? Cache.new(dir: @config.cache_dir, config: @config, logger: @logger) : nil
+      cache = @config.cache.enabled? ? Cache.new(dir: @config.cache.dir, config: @config, logger: @logger) : nil
       plan = new_plan(cache)
       id_counter = [0]
 
@@ -99,17 +99,17 @@ module Hurui
     end
 
     def plan_subject(subject, file, source, index, file_line_ranges, resolved_specs, plan, id_counter)
+      mut_cfg = @config.mutation
       muts = Mutator.generate(
         subject, source,
         source_index: index,
         line_ranges: file_line_ranges,
         id_counter: id_counter,
-        light: @config.light?,
-        skip_sites: @config.skip_sites,
-        skip_heredoc_literals: @config.skip_heredoc_literals?,
-        probe_first: @config.probe_first?,
-        enable_operators: @config.enable_operators,
-        disable_operators: @config.disable_operators
+        light: mut_cfg.light?,
+        skip_sites: mut_cfg.skip_sites,
+        probe_first: mut_cfg.probe_first?,
+        enable_operators: mut_cfg.enable_operators,
+        disable_operators: mut_cfg.disable_operators
       )
       return if muts.empty?
 

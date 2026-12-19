@@ -179,6 +179,10 @@ module Hurui
         def unregister(name)
           MUTEX.synchronize { custom_operators.delete(name.to_sym) }
         end
+
+        def reset!
+          MUTEX.synchronize { custom_operators.clear }
+        end
       end
     end
   end
