@@ -43,7 +43,7 @@ module Hurui
                          "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
         OperatorSpec.new(:hash_literal, "Replace non-empty hash literal with {} or drop individual entries", true, false,
                          "Assert the exact literal value used at %<location>s rather than only checking truthiness/type."),
-        OperatorSpec.new(:regexp_anchor_removal, "Strip start/end anchors (\\A, \\z, \\Z, ^, $) from regular expression literals", true, true,
+        OperatorSpec.new(:regexp_anchor_removal, "Strip start/end anchors (\\A, \\z, \\Z, ^, $) from regular expression literals", true, false,
                          "Add a test with a prefix/suffix mismatch to verify the regular expression anchor at %<location>s."),
         OperatorSpec.new(:return_value_nil, "Replace `return expr` with `return nil`", true, false,
                          "Assert the concrete return value of %<subject>s on this code path."),

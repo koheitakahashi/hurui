@@ -407,6 +407,61 @@ RSpec.describe "Hurui::Source::SubjectExtractor and Hurui::Mutator" do
     end
   end
 
+  it "respects backslash parity for trailing regex anchors and filters syntactically invalid regexp_anchor_removal mutations" do
+    src = <<~'RUBY'
+      class RegexpEdgeFixture
+        def escaped_z(str)
+          str.match?(/foo\\z/)
+        end
+
+        def escaped_backslash_dollar(str)
+          str.match?(/foo\\$/)
+        end
+
+        def escaped_dollar(str)
+          str.match?(/foo\$/)
+        end
+
+        def unparenthesized_space(str)
+          str.match /\A x/
+        end
+
+        def unparenthesized_equals(str)
+          str.match /^=foo/
+        end
+
+        def leading_quantifier(str)
+          str.match?(/^+foo/)
+        end
+      end
+    RUBY
+
+    idx = Hurui::Source::Index.new(src)
+    extracted = Hurui::Source::SubjectExtractor.extract("lib/regexp_edge.rb", src, source_index: idx)
+    by_method = extracted.to_h { |subj| [subj.method_name, subj] }
+
+    escaped_z_muts = Hurui::Mutator.generate(by_method["escaped_z"], src, source_index: idx, enable_operators: [:regexp_anchor_removal])
+    expect(escaped_z_muts).to be_empty
+
+    escaped_dollar_muts = Hurui::Mutator.generate(by_method["escaped_dollar"], src, source_index: idx, enable_operators: [:regexp_anchor_removal])
+    expect(escaped_dollar_muts).to be_empty
+
+    escaped_bs_dollar_muts = Hurui::Mutator.generate(by_method["escaped_backslash_dollar"], src, source_index: idx, enable_operators: [:regexp_anchor_removal])
+    expect(escaped_bs_dollar_muts.map(&:replacement)).to eq(["foo\\\\"])
+
+    %w[unparenthesized_space unparenthesized_equals leading_quantifier].each do |method_name|
+      muts = Hurui::Mutator.generate(by_method[method_name], src, source_index: idx, enable_operators: [:regexp_anchor_removal])
+      expect(muts).to be_empty
+    end
+
+    extracted.each do |subj|
+      Hurui::Mutator.generate(subj, src, source_index: idx).each do |mutation|
+        expect(Prism.parse_success?(mutation.apply_to(src))).to be(true),
+                                                                "Invalid syntax for #{mutation.operator} in #{subj.name}: #{mutation.replacement.inspect}"
+      end
+    end
+  end
+
   it "honors all skip_sites categories (logging, debug_output, error_messages, requires, heredocs)" do
     noisy_src = <<~RUBY
       class NoisyService

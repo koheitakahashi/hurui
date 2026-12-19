@@ -349,12 +349,10 @@ module Hurui
       end
 
       def strip_trailing_regex_anchor(content)
-        if content.end_with?('\z')
-          content.delete_suffix('\z')
-        elsif content.end_with?('\Z')
-          content.delete_suffix('\Z')
-        elsif content.end_with?("$") && !content.end_with?('\$')
-          content.delete_suffix("$")
+        if content.match?(/(?:\A|[^\\])(?:\\\\)*\\[zZ]\z/)
+          content[0...-2]
+        elsif content.match?(/(?:\A|[^\\])(?:\\\\)*\$\z/)
+          content[0...-1]
         end
       end
 
