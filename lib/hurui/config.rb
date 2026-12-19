@@ -190,7 +190,9 @@ module Hurui
       )
     end
 
-    # Returns the effective number of parallel workers (auto-detecting CPU cores when `jobs` is nil).
+    # Returns the effective number of parallel workers (auto-detecting CPU cores, capped at
+    # {Support::Platform::DEFAULT_MAX_AUTO_JOBS}, when `jobs` is nil; explicit `jobs` values
+    # may exceed the auto-detection cap).
     #
     # @api public
     def effective_jobs

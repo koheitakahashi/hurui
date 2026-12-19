@@ -15,7 +15,7 @@ module Hurui
         include: []                   # default target paths/directories (overridden by CLI args)
         exclude: []                   # globs or directory prefixes (e.g. app/models/legacy/**)
         min_score: 0.0                # 0.0..1.0; exit 1 if score is below threshold
-        jobs: null                    # default: auto-detected CPU performance cores
+        jobs: null                    # default: auto-detected CPU cores (capped at 8)
         fail_fast: null               # stop after N surviving mutants
 
         mutation:

@@ -334,4 +334,14 @@ RSpec.describe Hurui::Config do
       expect { described_class.load(yaml_output) }.to raise_error(Hurui::ConfigurationError, /Unknown configuration key/)
     end
   end
+
+  it "uses capped Platform.default_jobs when jobs is nil, while honoring explicit jobs above the cap" do
+    allow(Hurui::Support::Platform).to receive(:default_jobs).and_return(Hurui::Support::Platform::DEFAULT_MAX_AUTO_JOBS)
+
+    auto_cfg = described_class.new
+    expect(auto_cfg.effective_jobs).to eq(Hurui::Support::Platform::DEFAULT_MAX_AUTO_JOBS)
+
+    explicit_cfg = described_class.new(jobs: 16)
+    expect(explicit_cfg.effective_jobs).to eq(16)
+  end
 end
