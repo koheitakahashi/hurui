@@ -259,3 +259,5 @@ module Hurui
     end
   end
 end
+
+require_relative "hurui/railtie" if defined?(Rails::Railtie)

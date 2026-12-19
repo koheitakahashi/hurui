@@ -1,4 +1,5 @@
 /.bundle/
+/.hurui/
 /pkg/
 /tmp/
 /coverage/
