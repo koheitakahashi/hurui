@@ -61,8 +61,9 @@ module Hurui
 
         log = logger || Support::Logger.new(io: stderr, debug: config&.debug? || false, quiet: config&.quiet? || false)
         warn_if_multiple_databases!(log)
+        root = config&.root
 
-        return build_test_env_plan(kind, cfg, worker_count) if database_yml_uses_test_env_number?
+        return build_test_env_plan(kind, cfg, worker_count, root: root) if database_yml_uses_test_env_number?(root: root)
 
         return nil unless copy_worker_databases
 
@@ -76,7 +77,7 @@ module Hurui
         token = SecureRandom.hex(4)
         case kind
         when :sqlite
-          Adapters::Sqlite.prepare(cfg, worker_count, token, tmp_dir: db_cfg&.sqlite_tmp_dir, logger: log)
+          Adapters::Sqlite.prepare(cfg, worker_count, token, tmp_dir: db_cfg&.sqlite_tmp_dir, root: config&.root, logger: log)
         when :postgresql
           Adapters::Postgresql.prepare(cfg, worker_count, token, maintenance_db: db_cfg&.pg_maintenance_db || "postgres", logger: log)
         when :mysql
@@ -187,8 +188,9 @@ module Hurui
         pools.each(&)
       end
 
-      def database_yml_path
+      def database_yml_path(root: nil)
         candidates = []
+        candidates << File.join(root.to_s, "config", "database.yml") if root && !root.to_s.empty?
         candidates << File.join(::Rails.root.to_s, "config", "database.yml") if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
         candidates << File.join("config", "database.yml")
         candidates.uniq.find { |path| File.exist?(path) }
@@ -196,8 +198,8 @@ module Hurui
         nil
       end
 
-      def database_yml_uses_test_env_number?
-        path = database_yml_path
+      def database_yml_uses_test_env_number?(root: nil)
+        path = database_yml_path(root: root)
         return false unless path
 
         File.read(path).include?("TEST_ENV_NUMBER")
@@ -205,8 +207,8 @@ module Hurui
         false
       end
 
-      def resolve_test_env_config(slot, fallback_cfg)
-        path = database_yml_path
+      def resolve_test_env_config(slot, fallback_cfg, root: nil)
+        path = database_yml_path(root: root)
         return fallback_cfg unless path
 
         prev = ENV.fetch("TEST_ENV_NUMBER", nil)
@@ -218,12 +220,24 @@ module Hurui
           return fallback_cfg unless env_cfg.is_a?(Hash)
 
           target = env_cfg.key?("adapter") ? env_cfg : env_cfg.values.find { |val| val.is_a?(Hash) && val.key?("adapter") }
-          target ? target.transform_keys(&:to_sym) : fallback_cfg
+          return fallback_cfg unless target
+
+          resolved = target.transform_keys(&:to_sym)
+          resolve_sqlite_test_env_path(resolved, root: root)
         ensure
           prev.nil? ? ENV.delete("TEST_ENV_NUMBER") : ENV["TEST_ENV_NUMBER"] = prev
         end
       rescue StandardError
         fallback_cfg
+      end
+
+      def resolve_sqlite_test_env_path(db_cfg, root: nil)
+        return db_cfg unless root && !root.to_s.empty? && classify_adapter(db_cfg[:adapter]) == :sqlite
+
+        db_path = db_cfg[:database].to_s
+        return db_cfg if db_path.empty? || db_path == ":memory:" || File.absolute_path?(db_path)
+
+        db_cfg.merge(database: File.expand_path(Support::PathUtils.resolve_in_root(db_path, root: root)))
       end
 
       def run_with_pool_parallelism(items, max_threads: 4, &block)
@@ -250,9 +264,9 @@ module Hurui
         "#{prefix}#{suffix}"
       end
 
-      def build_test_env_plan(kind, cfg, worker_count)
+      def build_test_env_plan(kind, cfg, worker_count, root: nil)
         slot_configs = {}
-        worker_count.times { |slot| slot_configs[slot] = resolve_test_env_config(slot, cfg) }
+        worker_count.times { |slot| slot_configs[slot] = resolve_test_env_config(slot, cfg, root: root) }
         WorkerPlan.new(
           adapter_kind: kind,
           base_config: cfg,

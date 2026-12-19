@@ -119,8 +119,7 @@ module Hurui
       end
 
       def inline_comment?(line_num)
-        line_text = @source.lines[line_num - 1].to_s
-        !line_text.lstrip.start_with?("#")
+        !@source_index.line_text(line_num).lstrip.start_with?("#")
       end
 
       class Visitor < Prism::Visitor

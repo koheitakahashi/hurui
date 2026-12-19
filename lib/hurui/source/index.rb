@@ -29,6 +29,15 @@ module Hurui
         [first_line, last_line]
       end
 
+      # 1-based line text lookup in O(1) without splitting the whole source.
+      def line_text(line_num)
+        return "" if line_num < 1 || line_num > @line_starts.length
+
+        start_off = @line_starts[line_num - 1]
+        end_off = @line_starts[line_num] || @source.bytesize
+        @source.byteslice(start_off, end_off - start_off).to_s
+      end
+
       # Returns a human-readable "- original\n+ mutated" line diff in O(edited_lines).
       def splice_diff(offset, length, replacement)
         first_line, last_line = line_range(offset, length)

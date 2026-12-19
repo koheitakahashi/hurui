@@ -207,4 +207,71 @@ RSpec.describe "Phase 3 Decoupling & Extensibility" do
       end
     end
   end
+
+  describe "Probe-first status propagation and polymorphic Integration lifecycle" do
+    it "preserves :uncovered probe status on implied mutations without triggering fail_fast" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "lib"))
+        FileUtils.mkdir_p(File.join(dir, "spec"))
+        File.write(File.join(dir, "lib/sample.rb"), "class Sample\n  def add(val)\n    val + 1\n  end\nend\n")
+        File.write(File.join(dir, "spec/sample_spec.rb"), "RSpec.describe 'Sample' {}\n")
+
+        cleanup_called = false
+        uncovered_integration = Class.new(Hurui::Integration::Base) do
+          define_method(:load_specs) { |_spec_files| 1 }
+          define_method(:run_baseline_isolated) { |target_files:| !target_files.nil? }
+          define_method(:run_mutation) do |_mutation, **|
+            Hurui::Integration::MutationOutcome.new(status: :uncovered, duration: 0.001)
+          end
+          define_method(:cleanup!) { cleanup_called = true }
+        end.new
+
+        report = Hurui.run(
+          "lib/sample.rb",
+          root: dir,
+          spec_files: ["spec/sample_spec.rb"],
+          jobs: 1,
+          fail_fast: 1,
+          mutation: { probe_first: true, skip_uncovered: true },
+          integration: uncovered_integration
+        )
+
+        expect(cleanup_called).to be(true)
+        expect(report.fail_fast_triggered?).to be(false)
+        expect(report.survived).to eq(0)
+        expect(report.uncovered).to eq(report.total)
+        implied_entries = report.uncovered_results.reject { |res| res.implied_by.nil? }
+        expect(implied_entries).not_to be_empty
+      end
+    end
+
+    it "supports polymorphic Integration::Rspec.new and legacy custom #prepare signatures without isolation:" do
+      custom_isolation = Object.new
+      cfg = Hurui::Config.new
+
+      bare_rspec = Hurui::Integration::Rspec.new
+      Hurui::Integration::Registry.prepare_instance(bare_rspec, config: cfg, isolation: custom_isolation)
+      expect(bare_rspec.instance_variable_get(:@config)).to eq(cfg)
+      expect(bare_rspec.instance_variable_get(:@isolation)).to equal(custom_isolation)
+
+      legacy_integration_klass = Class.new(Hurui::Integration::Base) do
+        attr_reader :received_config
+
+        def prepare(config:, subject_line_ranges: {}, logger: nil)
+          @received_config = config
+          @subject_line_ranges = subject_line_ranges
+          @logger = logger
+          self
+        end
+      end
+
+      Hurui.register_integration(:legacy_sig_test, legacy_integration_klass)
+      begin
+        fetched = Hurui::Integration::Registry.fetch(:legacy_sig_test, config: cfg, isolation: custom_isolation)
+        expect(fetched.received_config).to eq(cfg)
+      ensure
+        Hurui.unregister_integration(:legacy_sig_test)
+      end
+    end
+  end
 end

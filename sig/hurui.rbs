@@ -84,6 +84,9 @@ module Hurui
       ?exclude: Array[String],
       ?root: String?
     ) -> Result
+    def self.excluded_path?: (String path, Array[String] exclude_patterns) -> bool
+    def self.subject_matches_any?: (untyped subject, Array[String] targets) -> bool
+    def self.subject_matches?: (untyped subject, String expr) -> bool
 
     def initialize: (?root: String?) -> void
     def resolve: (
@@ -127,6 +130,7 @@ module Hurui
       def skip_uncovered?: () -> bool
       def probe_first?: () -> bool
       def skip_site?: (Symbol | String name) -> bool
+      def to_config_hash: () -> Hash[Symbol, untyped]
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -144,6 +148,7 @@ module Hurui
       ) -> void
                     | (String | false | nil, Hash[String, Array[String]], String?, bool) -> void
       def fallback_full_suite?: () -> bool
+      def to_config_hash: () -> Hash[Symbol, untyped]
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -179,13 +184,17 @@ module Hurui
     class Timeout < Data
       DEFAULT_FLOOR: Float
       DEFAULT_CEILING: Float
+      DEFAULT_BASELINE_SECONDS: Float
 
       attr_reader seconds: Float?
       attr_reader factor: Float
+      attr_reader baseline_seconds: Float?
 
-      def initialize: (seconds: Float?, factor: Float) -> void
-                    | (Float?, Float) -> void
+      def initialize: (seconds: Float?, factor: Float, ?baseline_seconds: Float?) -> void
+                    | (Float?, Float, ?Float?) -> void
       def effective_seconds: (?Numeric? baseline_sec, ?worker_count: Integer) -> Float
+      def effective_baseline_seconds: () -> Float
+      def to_config_hash: () -> Hash[Symbol, untyped]
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -197,6 +206,7 @@ module Hurui
       def initialize: (copy_workers: bool, pg_maintenance_db: String, sqlite_tmp_dir: String?) -> void
                     | (bool, String, String?) -> void
       def copy_workers?: () -> bool
+      def to_config_hash: () -> Hash[Symbol, untyped]
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -207,6 +217,7 @@ module Hurui
       def initialize: (enabled: bool, dir: String) -> void
                     | (bool, String) -> void
       def enabled?: () -> bool
+      def to_config_hash: () -> Hash[Symbol, untyped]
       def to_h: () -> Hash[Symbol, untyped]
     end
 
@@ -256,6 +267,7 @@ module Hurui
     def excluded_path?: (String path) -> bool
     def effective_preload: () -> String?
     def effective_timeout: (?Numeric? baseline_sec, ?worker_count: Integer) -> Float
+    def effective_baseline_timeout: () -> Float
     def subject_matches_target?: (untyped subject) -> bool
     def resolve_in_root: (String? path) -> String?
   end
@@ -497,6 +509,13 @@ module Hurui
         ?logger: untyped,
         ?isolation: untyped
       ) -> Base
+      def self.prepare_instance: (
+        untyped instance,
+        config: Config,
+        ?subject_line_ranges: Hash[untyped, untyped],
+        ?isolation: untyped,
+        ?logger: untyped
+      ) -> untyped
     end
 
     class MutationOutcome < Data
@@ -516,7 +535,12 @@ module Hurui
     end
 
     class Base
-      def prepare: (config: Config, ?subject_line_ranges: Hash[untyped, untyped], ?logger: untyped) -> self
+      def prepare: (
+        config: Config,
+        ?subject_line_ranges: Hash[untyped, untyped],
+        ?isolation: untyped,
+        ?logger: untyped
+      ) -> self
       def load_specs: (Array[String] spec_files) -> Integer
       def run_baseline_isolated: (target_files: Array[String]) -> bool
       def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> MutationOutcome
@@ -526,6 +550,7 @@ module Hurui
       def baseline_failures: () -> Array[Hash[Symbol, untyped]]
       def example_durations: () -> Array[Float?]
       def teardown_context_hooks!: () -> void
+      def cleanup!: () -> void
     end
 
     class Rspec < Base
@@ -541,7 +566,7 @@ module Hurui
       def self.reset_version_warnings!: () -> void
 
       def initialize: (
-        Config config,
+        ?Config? config,
         ?subject_line_ranges: Hash[untyped, untyped],
         ?isolation: untyped,
         ?logger: untyped
@@ -554,6 +579,7 @@ module Hurui
       ) -> self
       def line_coverage: () -> Hash[untyped, untyped]
       def run_baseline: (target_files: Array[String]) -> bool
+      def cleanup!: () -> void
     end
   end
 

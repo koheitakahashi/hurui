@@ -19,6 +19,39 @@ module Hurui
       )
     end
 
+    def self.excluded_path?(path, exclude_patterns)
+      return false if exclude_patterns.empty?
+
+      normalized = Support::PathUtils.normalize(path.to_s)
+      exclude_patterns.any? do |pattern|
+        File.fnmatch?(pattern, normalized, File::FNM_PATHNAME | File::FNM_EXTGLOB) ||
+          normalized.start_with?("#{pattern.chomp("/")}/")
+      end
+    end
+
+    def self.subject_matches_any?(subject, targets)
+      return true if targets.empty?
+
+      targets.any? { |expr| subject_matches?(subject, expr) }
+    end
+
+    def self.subject_matches?(subject, expr)
+      if expr.start_with?("source:")
+        File.fnmatch?(expr.delete_prefix("source:"), subject.file_path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
+      elsif expr.end_with?("*")
+        prefix = expr.delete_suffix("*")
+        subject.name.start_with?(prefix) || subject.namespace.start_with?(prefix)
+      elsif expr.end_with?("#")
+        !subject.singleton? && subject.namespace == expr.delete_suffix("#")
+      elsif expr.end_with?(".")
+        subject.singleton? && subject.namespace == expr.delete_suffix(".")
+      elsif expr.include?("#") || expr.include?(".")
+        subject.name == expr
+      else
+        subject.namespace == expr || subject.name.start_with?("#{expr}#", "#{expr}.")
+      end
+    end
+
     def initialize(root: nil)
       @root = root
     end
@@ -43,13 +76,7 @@ module Hurui
     end
 
     def excluded_path?(path, exclude_patterns)
-      return false if exclude_patterns.empty?
-
-      normalized = normalize_path(path.to_s)
-      exclude_patterns.any? do |pattern|
-        File.fnmatch?(pattern, normalized, File::FNM_PATHNAME | File::FNM_EXTGLOB) ||
-          normalized.start_with?("#{pattern.chomp("/")}/")
-      end
+      self.class.excluded_path?(path, exclude_patterns)
     end
 
     private

@@ -19,6 +19,10 @@ RSpec.describe Hurui::Source::Index do
     expect(index.line_for_offset(0)).to eq(1)
     plus_off = source.byteindex("+")
     expect(index.line_for_offset(plus_off)).to eq(3)
+    expect(index.line_text(1)).to eq("class Calc\n")
+    expect(index.line_text(3)).to eq("    a + b\n")
+    expect(index.line_text(0)).to eq("")
+    expect(index.line_text(99)).to eq("")
   end
 
   it "computes line ranges accurately for single-line and multi-line spans" do

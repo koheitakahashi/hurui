@@ -36,12 +36,16 @@ module Hurui
 
       t0 = now
       runner = build_integration(ctx)
-      baseline_report = load_and_run_baseline(runner, ctx, phases, t0, total_t0)
-      return baseline_report if baseline_report
+      begin
+        baseline_report = load_and_run_baseline(runner, ctx, phases, t0, total_t0)
+        return baseline_report if baseline_report
 
-      t0 = now
-      uncovered_results, runnable_mutations = filter_uncovered(runner, ctx)
-      executed_results, fail_fast_triggered = execute_mutations(runner, ctx, runnable_mutations)
+        t0 = now
+        uncovered_results, runnable_mutations = filter_uncovered(runner, ctx)
+        executed_results, fail_fast_triggered = execute_mutations(runner, ctx, runnable_mutations)
+      ensure
+        runner.cleanup! if runner.respond_to?(:cleanup!)
+      end
       ordered_executed = order_results(ctx.all_mutations, uncovered_results, executed_results)
       persist_cache(ctx, ordered_executed)
 
@@ -99,13 +103,13 @@ module Hurui
     end
 
     def prepare_custom_integration(instance, subject_line_ranges)
-      return unless instance.respond_to?(:prepare)
-
-      if instance.is_a?(Integration::Rspec)
-        instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, isolation: @isolation, logger: @logger)
-      else
-        instance.prepare(config: @config, subject_line_ranges: subject_line_ranges, logger: @logger)
-      end
+      Integration::Registry.prepare_instance(
+        instance,
+        config: @config,
+        subject_line_ranges: subject_line_ranges,
+        isolation: @isolation,
+        logger: @logger
+      )
     end
 
     def load_and_run_baseline(runner, ctx, phases, phase_start, total_t0)
@@ -254,15 +258,16 @@ module Hurui
         surviving_probes = {}
         probe_results.each do |res|
           key = [res.mutation.file_path, res.mutation.subject_name]
-          surviving_probes[key] = res.mutation.id if res.survived? || res.uncovered?
+          surviving_probes[key] = [res.mutation.id, res.status] if res.survived? || res.uncovered?
         end
 
         to_run = []
         regular.each do |mutation|
-          if (probe_id = surviving_probes[[mutation.file_path, mutation.subject_name]])
-            res = MutationResult.new(mutation: mutation, status: :survived, implied_by: probe_id)
+          if (probe_info = surviving_probes[[mutation.file_path, mutation.subject_name]])
+            probe_id, probe_status = probe_info
+            res = MutationResult.new(mutation: mutation, status: probe_status, implied_by: probe_id)
             implied << res
-            pool.record_survived!
+            pool.record_survived! if probe_status == :survived
             progress_cb.call(res)
           else
             to_run << mutation

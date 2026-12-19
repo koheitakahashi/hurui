@@ -362,4 +362,21 @@ RSpec.describe Hurui::Config do
     explicit_cfg = described_class.new(jobs: 16)
     expect(explicit_cfg.effective_jobs).to eq(16)
   end
+
+  it "validates root before ConfigLoader, supports timeout.baseline_seconds, and unifies #to_config_hash across sections" do
+    expect(Hurui::ConfigLoader).not_to receive(:load)
+    expect { described_class.load(root: 123) }.to raise_error(Hurui::ConfigurationError, /Invalid root/)
+
+    cfg = described_class.new(timeout: { seconds: 45.0, baseline_seconds: 600.0 })
+    expect(cfg.effective_baseline_timeout).to eq(600.0)
+    expect(described_class.new(timeout: { seconds: 45.0 }).effective_baseline_timeout).to eq(450.0)
+    expect(described_class.new.effective_baseline_timeout).to eq(300.0)
+    expect { described_class.new(timeout: { baseline_seconds: 0 }) }
+      .to raise_error(Hurui::ConfigurationError, /timeout\.baseline_seconds/)
+
+    %i[mutation specs reporting timeout database cache].each do |section|
+      expect(cfg.public_send(section)).to respond_to(:to_config_hash)
+    end
+    expect(described_class.new(**cfg.to_h)).to eq(cfg)
+  end
 end

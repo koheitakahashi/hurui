@@ -158,23 +158,6 @@ module Hurui
         Support::PathUtils.normalize(path)
       end
 
-      def match_single_target?(subject, expr)
-        if expr.start_with?("source:")
-          File.fnmatch?(expr.delete_prefix("source:"), subject.file_path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
-        elsif expr.end_with?("*")
-          prefix = expr.delete_suffix("*")
-          subject.name.start_with?(prefix) || subject.namespace.start_with?(prefix)
-        elsif expr.end_with?("#")
-          !subject.singleton? && subject.namespace == expr.delete_suffix("#")
-        elsif expr.end_with?(".")
-          subject.singleton? && subject.namespace == expr.delete_suffix(".")
-        elsif expr.include?("#") || expr.include?(".")
-          subject.name == expr
-        else
-          subject.namespace == expr || subject.name.start_with?("#{expr}#", "#{expr}.")
-        end
-      end
-
       # Class-level merging and key-validation helpers for {Hurui::Config}.
       module ClassMethods
         def validate_option_keys!(opts, source: "options", allowed: Config::KNOWN_KEYS)
@@ -189,10 +172,14 @@ module Hurui
           raise ConfigurationError, "Unknown configuration key(s) in #{source}: #{unknown.join(", ")}"
         end
 
+        def validate_root_option!(root)
+          return if root.nil? || (root.is_a?(String) && !root.empty?)
+
+          raise ConfigurationError, "Invalid root '#{root.inspect}': expected a non-empty String or nil"
+        end
+
         def validate_pre_plugin_options!(merged)
-          if !merged[:root].nil? && !(merged[:root].is_a?(String) && !merged[:root].empty?)
-            raise ConfigurationError, "Invalid root '#{merged[:root].inspect}': expected a non-empty String or nil"
-          end
+          validate_root_option!(merged[:root])
           return if merged[:require].nil?
 
           raise ConfigurationError, "Invalid require '#{merged[:require].inspect}': expected an Array" unless merged[:require].is_a?(Array)
