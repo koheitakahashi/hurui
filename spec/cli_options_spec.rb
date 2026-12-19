@@ -261,4 +261,67 @@ RSpec.describe Hurui::CLI do
       end
     end
   end
+
+  it "handles leading flags before cache subcommand, YAML html format for subjects/operators, and extra args" do
+    Dir.mktmpdir do |dir|
+      Dir.chdir(dir) do
+        FileUtils.mkdir_p("lib")
+        File.write("lib/demo.rb", "class Demo\n  def add(val)\n    val + 1\n  end\nend\n")
+        FileUtils.mkdir_p("tmp/yaml_cache")
+        File.write("tmp/yaml_cache/entry.json", "{}")
+        File.write(".hurui.yml", "format: html\noutput: report.html\ncache_dir: tmp/yaml_cache\n")
+
+        out_ops = StringIO.new
+        expect(described_class.new(%w[operators], stdout: out_ops).run).to eq(0)
+        expect(out_ops.string).to include("comparison_operator")
+
+        out_subj = StringIO.new
+        expect(described_class.new(%w[subjects lib/demo.rb], stdout: out_subj).run).to eq(0)
+        expect(out_subj.string).to include("Demo#add")
+        expect(File.exist?("report.html")).to be(false)
+
+        out_subj_inline = StringIO.new
+        expect(described_class.new(%w[subjects -f json:out.json lib/demo.rb], stdout: out_subj_inline).run).to eq(0)
+        expect(File.exist?("out.json")).to be(true)
+        expect(File.exist?("report.html")).to be(false)
+
+        out_subj_multi = StringIO.new
+        expect(described_class.new(%w[subjects -f text -f json:out2.json lib/demo.rb], stdout: out_subj_multi).run).to eq(0)
+        expect(File.exist?("out2.json")).to be(true)
+
+        out_help_h = StringIO.new
+        expect(described_class.new(%w[help --help], stdout: out_help_h).run).to eq(0)
+        expect(out_help_h.string).to include("Usage: hurui")
+
+        out_ver_h = StringIO.new
+        expect(described_class.new(%w[version --help], stdout: out_ver_h).run).to eq(0)
+        expect(out_ver_h.string).to include("Usage: hurui version")
+
+        out_subj_help = StringIO.new
+        expect(described_class.new(%w[subjects --help], stdout: out_subj_help).run).to eq(0)
+        expect(out_subj_help.string).to include("Usage: hurui subjects")
+        expect(out_subj_help.string).not_to include("--copy-worker-databases")
+
+        out_cache = StringIO.new
+        expect(described_class.new(%w[-c .hurui.yml cache clear], stdout: out_cache).run).to eq(0)
+        expect(out_cache.string).to include("Cleared 1 cached file(s)")
+
+        err_ops_extra = StringIO.new
+        expect(described_class.new(%w[operators extra], stderr: err_ops_extra).run).to eq(2)
+        expect(err_ops_extra.string).to include("unexpected argument")
+
+        err_cache_extra = StringIO.new
+        expect(described_class.new(%w[cache clear extra], stderr: err_cache_extra).run).to eq(2)
+        expect(err_cache_extra.string).to include("unexpected argument")
+
+        err_help_unknown = StringIO.new
+        expect(described_class.new(%w[help unknown_cmd], stderr: err_help_unknown).run).to eq(2)
+        expect(err_help_unknown.string).to include("unknown command")
+
+        err_ver_extra = StringIO.new
+        expect(described_class.new(%w[version extra], stderr: err_ver_extra).run).to eq(2)
+        expect(err_ver_extra.string).to include("unexpected argument")
+      end
+    end
+  end
 end

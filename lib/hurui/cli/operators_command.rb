@@ -27,7 +27,13 @@ module Hurui
           return 0
         end
 
+        unless @argv.empty?
+          @stderr.puts "hurui: unexpected argument(s) for operators: #{@argv.join(" ")}"
+          return 2
+        end
+
         opts_hash[:require] = requires unless requires.empty?
+        opts_hash[:format] = :text unless opts_hash.key?(:format)
         config = Config.load(**opts_hash)
         raise ConfigurationError, "Unsupported format '#{config.format}' for `operators` command. Expected one of: text, json" unless %i[text json].include?(config.format)
 

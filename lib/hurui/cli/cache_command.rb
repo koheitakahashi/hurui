@@ -8,6 +8,8 @@ module Hurui
     #
     # @api private
     class CacheCommand
+      VALUE_FLAGS = %w[-c --config --cache-dir --max-entries].freeze
+
       def initialize(argv, stdout:, stderr:)
         @argv = argv
         @stdout = stdout
@@ -15,7 +17,7 @@ module Hurui
       end
 
       def run
-        sub = @argv.shift
+        sub = extract_subcommand!
         if sub.nil? || %w[-h --help].include?(sub)
           @stdout.puts "Usage: hurui cache <clear|prune> [--cache-dir DIR] [-c FILE]"
           return sub ? 0 : 2
@@ -32,6 +34,23 @@ module Hurui
 
       private
 
+      def extract_subcommand!
+        idx = 0
+        while idx < @argv.length
+          arg = @argv[idx]
+          break if arg == "--"
+
+          if VALUE_FLAGS.include?(arg)
+            idx += 2
+          elsif arg.start_with?("-") && !%w[-h --help].include?(arg)
+            idx += 1
+          else
+            return @argv.delete_at(idx)
+          end
+        end
+        nil
+      end
+
       def run_clear
         cache_opts = {}
         show_help = false
@@ -39,9 +58,14 @@ module Hurui
         parser.parse!(@argv)
         return print_help(parser) if show_help
 
-        config = Config.load(**cache_opts)
-        removed = Cache.new(dir: config.cache_dir, config: config).clear!
-        @stdout.puts "Cleared #{removed} cached file(s) from #{config.cache_dir}"
+        unless @argv.empty?
+          @stderr.puts "hurui: unexpected argument(s) for cache clear: #{@argv.join(" ")}"
+          return 2
+        end
+
+        cache_dir, config = resolve_cache_config(cache_opts)
+        removed = Cache.new(dir: cache_dir, config: config).clear!
+        @stdout.puts "Cleared #{removed} cached file(s) from #{cache_dir}"
         0
       end
 
@@ -54,12 +78,25 @@ module Hurui
         parser.parse!(@argv)
         return print_help(parser) if show_help
 
+        unless @argv.empty?
+          @stderr.puts "hurui: unexpected argument(s) for cache prune: #{@argv.join(" ")}"
+          return 2
+        end
+
         raise ConfigurationError, "Invalid max_entries '#{max_entries}': must be >= 1" unless max_entries >= 1
 
-        config = Config.load(**cache_opts)
-        removed = Cache.new(dir: config.cache_dir, config: config, max_entries: max_entries).prune!(max_entries: max_entries)
-        @stdout.puts "Pruned #{removed} cached file(s) from #{config.cache_dir}"
+        cache_dir, config = resolve_cache_config(cache_opts)
+        removed = Cache.new(dir: cache_dir, config: config, max_entries: max_entries).prune!(max_entries: max_entries)
+        @stdout.puts "Pruned #{removed} cached file(s) from #{cache_dir}"
         0
+      end
+
+      def resolve_cache_config(cache_opts)
+        file_opts = ConfigLoader.load(cache_opts[:config_file])
+        root = file_opts[:root]
+        cache_dir = cache_opts[:cache_dir] || file_opts[:cache_dir] || Config::DEFAULTS[:cache_dir]
+        config = Config.new(root: root, cache_dir: cache_dir)
+        [config.cache_dir, config]
       end
 
       def build_common_parser(banner, cache_opts, &on_help)

@@ -47,7 +47,7 @@ module Hurui
 
       def format_annotation(res, report)
         mutation = res.mutation
-        level = res.error? || res.timeout? ? "error" : "warning"
+        level = res.error? ? "error" : "warning"
         title = "[#{res.status.to_s.upcase}] #{mutation.subject_name} (#{mutation.operator})"
 
         parts = []

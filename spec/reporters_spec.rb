@@ -163,6 +163,25 @@ RSpec.describe "Hurui Reporters" do
       rep_ff = Hurui::RunReport.new(results: [results[0]], duration: 0.1, fail_fast_triggered: true)
       expect(rep_ff.passed?).to be(false)
     end
+
+    it "counts timeouts as detected (killed-equivalent) in score and emits warning rather than error in GitHub format" do
+      to_res = Hurui::MutationResult.new(mutation: mutations[0], status: :timeout, duration: 1.0, error_message: "Timed out")
+      rep_all_to = Hurui::RunReport.new(results: [to_res], duration: 1.0)
+      expect(rep_all_to.denominator).to eq(1)
+      expect(rep_all_to.score).to eq(1.0)
+      expect(rep_all_to.passed?).to be(true)
+
+      rep_mixed = Hurui::RunReport.new(results: [to_res, results[1]], duration: 1.0)
+      expect(rep_mixed.denominator).to eq(2)
+      expect(rep_mixed.score).to eq(0.5)
+
+      gh_out = Hurui::Reporter::Github.new(config: Hurui::Config.new(format: :github)).render(rep_all_to)
+      expect(gh_out).to include("::warning file=lib/tag_builder.rb")
+      expect(gh_out).not_to include("::error file=lib/tag_builder.rb")
+
+      html_out = Hurui::Reporter::Html.new(config: Hurui::Config.new(format: :html)).render(rep_all_to)
+      expect(html_out).to include("Actionable (0)")
+    end
   end
 
   describe Hurui::Reporter::Github do

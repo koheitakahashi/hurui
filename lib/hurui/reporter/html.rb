@@ -20,7 +20,7 @@ module Hurui
         passed = report.passed?(min_score: @config.min_score)
         badge_class = passed ? "badge-pass" : "badge-fail"
         badge_text = passed ? "PASS" : "FAIL"
-        actionable_count = report.total - report.killed
+        actionable_count = report.total - report.killed - report.timeouts
         issues_count = report.timeouts + report.errors + report.unresolved
         visible_results = @config.include_killed? ? report.results : notable_results(report)
         cards_html = visible_results.map { |res| render_card(res, report) }.join("\n")
@@ -198,7 +198,8 @@ module Hurui
           .pill-survived { background: rgba(239,68,68,.2); color: var(--red); }
           .pill-uncovered { background: rgba(245,158,11,.2); color: var(--amber); }
           .pill-killed { background: rgba(34,197,94,.2); color: var(--green); }
-          .pill-timeout, .pill-error, .pill-unresolved { background: rgba(168,85,247,.2); color: var(--purple); }
+          .pill-timeout { background: rgba(245,158,11,.2); color: var(--amber); }
+          .pill-error, .pill-unresolved { background: rgba(168,85,247,.2); color: var(--purple); }
           .subj { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
           .loc { color: var(--muted); font-size: 0.85rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
           .op { margin-left: auto; color: var(--muted); font-size: 0.8rem; }
@@ -223,7 +224,7 @@ module Hurui
               const st = c.dataset.status;
               const matchStatus =
                 activeFilter === 'all' ||
-                (activeFilter === 'actionable' ? st !== 'killed' :
+                (activeFilter === 'actionable' ? (st !== 'killed' && st !== 'timeout') :
                  activeFilter === 'issues' ? (st === 'timeout' || st === 'error' || st === 'unresolved') :
                  st === activeFilter);
               const matchQuery = !q || c.dataset.search.includes(q);

@@ -214,20 +214,27 @@ module Hurui
     end
 
     def handle_worker_reply(worker, queue, results_by_id, total_workers, &)
-      reply = IPC.read_frame(worker.from_worker)
+      reply, read_error = read_worker_reply(worker)
       batch = worker.current_batch
       worker.busy = false
       worker.current_batch = nil
 
       if reply.nil?
         respawn_worker(worker, total_workers)
-        requeue_or_error(batch, queue, results_by_id, "Worker crashed unexpectedly", &)
+        requeue_or_error(batch, queue, results_by_id, read_error || "Worker crashed unexpectedly", &)
         return
       end
 
       needs_respawn = process_batch_reply(batch, reply, queue, results_by_id, &)
       batch[reply.length..].reverse_each { |mut_id, retries, _| queue.unshift([mut_id, retries, true]) } if reply.length < batch.length
       respawn_worker(worker, total_workers) if needs_respawn
+    end
+
+    def read_worker_reply(worker)
+      [IPC.read_frame(worker.from_worker), nil]
+    rescue IPC::FrameError, IOError, SystemCallError => error
+      @logger.debug("Worker #{worker.slot} IPC read failed: #{error.class}: #{error.message}")
+      [nil, "Worker IPC error (#{error.class}: #{error.message})"]
     end
 
     def process_batch_reply(batch, reply, queue, results_by_id)
@@ -366,6 +373,8 @@ module Hurui
       else
         error_payload("Mutation #{mut_id} has neither Schemata nor fallback plan")
       end
+    rescue SignalException, SystemExit, NoMemoryError
+      raise
     rescue Exception => error # rubocop:disable Lint/RescueException
       error_payload("#{error.class}: #{error.message}")
     end
