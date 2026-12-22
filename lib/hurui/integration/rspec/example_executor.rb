@@ -3,10 +3,6 @@
 module Hurui
   module Integration
     class Rspec < Base
-      # Isolates all interactions with RSpec's `Example#run` and internal hook/reset APIs
-      # into a single adapter class for easier long-term maintenance across rspec-core releases.
-      #
-      # @api private
       class ExampleExecutor
         class NullReporter
           def example_started(_example) = nil
@@ -38,21 +34,8 @@ module Hurui
           @logger = logger
         end
 
-        def run_before_suite_hooks!
-          cfg = RSpec.configuration
-          unless cfg.respond_to?(:run_suite_hooks, true)
-            @logger&.warn("RSpec.configuration#run_suite_hooks not found; before(:suite) hooks may be skipped on this rspec-core version.")
-            return
-          end
-
-          before_hooks = cfg.instance_variable_get(:@before_suite_hooks)
-          return if before_hooks.nil? || before_hooks.empty?
-
-          prev_scope = RSpec.current_scope
-          RSpec.current_scope = :before_suite_hook
-          cfg.send(:run_suite_hooks, "a `before(:suite)` hook", before_hooks)
-        ensure
-          RSpec.current_scope = prev_scope || :suite
+        def with_suite_hooks(&)
+          RSpec.configuration.with_suite_hooks(&)
         end
 
         def group_has_context_hooks?(group)

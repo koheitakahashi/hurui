@@ -237,6 +237,123 @@ RSpec.describe Hurui::Integration::Rspec do
       end
     end
 
+    it "runs before(:suite) and after(:suite) hooks once in the parent process across forked baseline and mutation workers" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "lib"))
+        FileUtils.mkdir_p(File.join(dir, "spec"))
+        hook_log = File.join(dir, "suite_hooks.log")
+
+        File.write(File.join(dir, "spec/spec_helper.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+
+          RSpec.configure do |config|
+            config.before(:suite) do
+              $suite_seed = 40
+              File.open(#{hook_log.inspect}, "a") { |io| io.puts("before:\#{Process.pid}") }
+            end
+
+            config.after(:suite) do
+              File.open(#{hook_log.inspect}, "a") { |io| io.puts("after:\#{Process.pid}") }
+            end
+          end
+        RUBY
+
+        File.write(File.join(dir, "lib/adder.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          class Adder
+            def add(val)
+              val + 2
+            end
+          end
+        RUBY
+
+        File.write(File.join(dir, "spec/adder_spec.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          require "spec_helper"
+          require "adder"
+
+          RSpec.describe Adder do
+            it "uses state prepared in before(:suite)" do
+              expect(described_class.new.add($suite_seed)).to eq(42)
+            end
+          end
+        RUBY
+
+        out, err, status = Open3.capture3(
+          RbConfig.ruby, exe, "run", "lib/adder.rb",
+          "-j", "2", "--format", "json", "--no-progress",
+          chdir: dir
+        )
+
+        expect(status.exitstatus).to eq(0), "stderr: #{err}\nstdout: #{out}"
+        data = JSON.parse(out)
+        expect(data["baseline_failed"]).to be(false)
+        expect(data.dig("summary", "killed")).to be >= 1
+
+        lines = File.readlines(hook_log, chomp: true)
+        expect(lines.length).to eq(2)
+        expect(lines[0]).to start_with("before:")
+        expect(lines[1]).to start_with("after:")
+        expect(lines[0].split(":").last).to eq(lines[1].split(":").last)
+      end
+    end
+
+    it "runs after(:suite) once in the parent process even when baseline fails" do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "lib"))
+        FileUtils.mkdir_p(File.join(dir, "spec"))
+        hook_log = File.join(dir, "suite_hooks.log")
+
+        File.write(File.join(dir, "spec/spec_helper.rb"), <<~RUBY)
+          # frozen_string_literal: true
+
+          $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+
+          RSpec.configure do |config|
+            config.before(:suite) do
+              File.open(#{hook_log.inspect}, "a") { |io| io.puts("before:\#{Process.pid}") }
+            end
+
+            config.after(:suite) do
+              File.open(#{hook_log.inspect}, "a") { |io| io.puts("after:\#{Process.pid}") }
+            end
+          end
+        RUBY
+
+        File.write(File.join(dir, "lib/adder.rb"), "class Adder\n  def add(val)\n    val + 2\n  end\nend\n")
+        File.write(File.join(dir, "spec/adder_spec.rb"), <<~RUBY)
+          require "spec_helper"
+          require "adder"
+
+          RSpec.describe Adder do
+            it "fails in baseline" do
+              expect(described_class.new.add(1)).to eq(999)
+            end
+          end
+        RUBY
+
+        out, err, status = Open3.capture3(
+          RbConfig.ruby, exe, "run", "lib/adder.rb",
+          "-j", "1", "--format", "json", "--no-progress",
+          chdir: dir
+        )
+
+        expect(status.exitstatus).not_to eq(0), "stderr: #{err}\nstdout: #{out}"
+        data = JSON.parse(out)
+        expect(data["baseline_failed"]).to be(true)
+
+        lines = File.readlines(hook_log, chomp: true)
+        expect(lines.length).to eq(2)
+        expect(lines[0]).to start_with("before:")
+        expect(lines[1]).to start_with("after:")
+        expect(lines[0].split(":").last).to eq(lines[1].split(":").last)
+      end
+    end
+
     it "exits 130 cleanly on SIGINT without leaving lingering worker processes" do
       Dir.mktmpdir do |dir|
         FileUtils.mkdir_p(File.join(dir, "lib"))

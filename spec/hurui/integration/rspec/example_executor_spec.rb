@@ -170,4 +170,35 @@ RSpec.describe Hurui::Integration::Rspec::ExampleExecutor do
       expect(init_receivers).to eq([parent_group, child_group, child_group])
     end
   end
+
+  it "wraps execution with RSpec.configuration.with_suite_hooks so before(:suite) and after(:suite) run around the block" do
+    executor = described_class.new
+    isolated_config = RSpec::Core::Configuration.new
+    events = []
+    isolated_config.before(:suite) { events << :before_suite }
+    isolated_config.after(:suite) { events << :after_suite }
+
+    prev_scope = RSpec.current_scope
+    allow(RSpec).to receive(:configuration).and_return(isolated_config)
+
+    begin
+      result = executor.with_suite_hooks do
+        events << :body
+        :done
+      end
+      expect(result).to eq(:done)
+      expect(events).to eq(%i[before_suite body after_suite])
+
+      events.clear
+      expect do
+        executor.with_suite_hooks do
+          events << :failing_body
+          raise "boom"
+        end
+      end.to raise_error(RuntimeError, "boom")
+      expect(events).to eq(%i[before_suite failing_body after_suite])
+    ensure
+      RSpec.current_scope = prev_scope
+    end
+  end
 end
