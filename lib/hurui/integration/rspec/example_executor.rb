@@ -117,8 +117,7 @@ module Hurui
         end
 
         def run_example_raw(entry)
-          ex = entry.example
-          reset_example!(ex)
+          ex = entry.example.duplicate_with
           ensure_ancestors_initialized!(entry.group)
           instance = entry.group.new
           if entry.has_context_hooks && entry.group.respond_to?(:set_ivars) && entry.group.respond_to?(:before_context_ivars)
@@ -127,6 +126,15 @@ module Hurui
           passed = ex.run(instance, @null_reporter)
           exc = ex.exception
           [passed && exc.nil?, exc]
+        ensure
+          release_duplicate!(entry.group, ex)
+        end
+
+        def release_duplicate!(group, example)
+          return unless example && group.respond_to?(:examples)
+
+          examples = group.examples
+          examples.last.equal?(example) ? examples.pop : examples.delete(example)
         end
 
         def ensure_ancestors_initialized!(group)
@@ -144,17 +152,6 @@ module Hurui
         rescue StandardError => error
           @logger&.debug("Ancestor group initialization skipped: #{error.class}: #{error.message}")
           nil
-        end
-
-        def reset_example!(example)
-          example.instance_variable_set(:@exception, nil)
-          example.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
-          example.metadata[:execution_result] = example.execution_result
-          example.instance_variable_set(:@example_group_instance, nil)
-          example.attempts = 0 if example.respond_to?(:attempts=)
-          example.instance_variable_set(:@attempts, 0) if example.instance_variable_defined?(:@attempts)
-          example.metadata.delete(:retry_attempts)
-          example.metadata.delete(:retry_exceptions)
         end
       end
     end
