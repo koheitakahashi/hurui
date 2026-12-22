@@ -86,9 +86,10 @@ module Hurui
         @loaded_spec_files = unique_files
 
         collect_examples!
-        @executor.run_before_suite_hooks!
         @entries.length
       end
+
+      def with_suite_hooks(&) = @executor.with_suite_hooks(&)
 
       def run_baseline_isolated(target_files:)
         Support::Platform.ensure_fork_supported!

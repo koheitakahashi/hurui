@@ -3,10 +3,6 @@
 module Hurui
   module Integration
     class Rspec < Base
-      # Isolates all interactions with RSpec's `Example#run` and internal hook/reset APIs
-      # into a single adapter class for easier long-term maintenance across rspec-core releases.
-      #
-      # @api private
       class ExampleExecutor
         class NullReporter
           def example_started(_example) = nil
@@ -38,21 +34,8 @@ module Hurui
           @logger = logger
         end
 
-        def run_before_suite_hooks!
-          cfg = RSpec.configuration
-          unless cfg.respond_to?(:run_suite_hooks, true)
-            @logger&.warn("RSpec.configuration#run_suite_hooks not found; before(:suite) hooks may be skipped on this rspec-core version.")
-            return
-          end
-
-          before_hooks = cfg.instance_variable_get(:@before_suite_hooks)
-          return if before_hooks.nil? || before_hooks.empty?
-
-          prev_scope = RSpec.current_scope
-          RSpec.current_scope = :before_suite_hook
-          cfg.send(:run_suite_hooks, "a `before(:suite)` hook", before_hooks)
-        ensure
-          RSpec.current_scope = prev_scope || :suite
+        def with_suite_hooks(&)
+          RSpec.configuration.with_suite_hooks(&)
         end
 
         def group_has_context_hooks?(group)
@@ -117,8 +100,7 @@ module Hurui
         end
 
         def run_example_raw(entry)
-          ex = entry.example
-          reset_example!(ex)
+          ex = entry.example.duplicate_with
           ensure_ancestors_initialized!(entry.group)
           instance = entry.group.new
           if entry.has_context_hooks && entry.group.respond_to?(:set_ivars) && entry.group.respond_to?(:before_context_ivars)
@@ -127,6 +109,15 @@ module Hurui
           passed = ex.run(instance, @null_reporter)
           exc = ex.exception
           [passed && exc.nil?, exc]
+        ensure
+          release_duplicate!(entry.group, ex)
+        end
+
+        def release_duplicate!(group, example)
+          return unless example && group.respond_to?(:examples)
+
+          examples = group.examples
+          examples.last.equal?(example) ? examples.pop : examples.delete(example)
         end
 
         def ensure_ancestors_initialized!(group)
@@ -144,17 +135,6 @@ module Hurui
         rescue StandardError => error
           @logger&.debug("Ancestor group initialization skipped: #{error.class}: #{error.message}")
           nil
-        end
-
-        def reset_example!(example)
-          example.instance_variable_set(:@exception, nil)
-          example.instance_variable_set(:@execution_result, RSpec::Core::Example::ExecutionResult.new)
-          example.metadata[:execution_result] = example.execution_result
-          example.instance_variable_set(:@example_group_instance, nil)
-          example.attempts = 0 if example.respond_to?(:attempts=)
-          example.instance_variable_set(:@attempts, 0) if example.instance_variable_defined?(:@attempts)
-          example.metadata.delete(:retry_attempts)
-          example.metadata.delete(:retry_exceptions)
         end
       end
     end
