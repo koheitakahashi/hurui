@@ -542,6 +542,7 @@ module Hurui
         ?logger: untyped
       ) -> self
       def load_specs: (Array[String] spec_files) -> Integer
+      def with_suite_hooks: [T] () { () -> T } -> T
       def run_baseline_isolated: (target_files: Array[String]) -> bool
       def run_mutation: (Mutation mutation, spec_files: Array[String], ?schemata_active: bool, ?probe_on_kill: bool) -> MutationOutcome
       def covered_mutation?: (Mutation mutation, spec_files: Array[String]) -> bool

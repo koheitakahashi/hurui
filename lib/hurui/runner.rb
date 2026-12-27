@@ -36,13 +36,19 @@ module Hurui
 
       t0 = now
       runner = build_integration(ctx)
+      uncovered_results = nil
+      executed_results = nil
+      fail_fast_triggered = false
       begin
-        baseline_report = load_and_run_baseline(runner, ctx, phases, t0, total_t0)
-        return baseline_report if baseline_report
+        active_files = load_specs_for_run(runner, ctx)
+        with_suite_hooks(runner) do
+          baseline_report = run_baseline(runner, active_files, ctx, phases, t0, total_t0)
+          return baseline_report if baseline_report
 
-        t0 = now
-        uncovered_results, runnable_mutations = filter_uncovered(runner, ctx)
-        executed_results, fail_fast_triggered = execute_mutations(runner, ctx, runnable_mutations)
+          t0 = now
+          uncovered_results, runnable_mutations = filter_uncovered(runner, ctx)
+          executed_results, fail_fast_triggered = execute_mutations(runner, ctx, runnable_mutations)
+        end
       ensure
         runner.cleanup! if runner.respond_to?(:cleanup!)
       end
@@ -112,11 +118,20 @@ module Hurui
       )
     end
 
-    def load_and_run_baseline(runner, ctx, phases, phase_start, total_t0)
+    def load_specs_for_run(runner, ctx)
       active_files = ctx.all_mutations.map(&:file_path).uniq
       unique_specs = active_files.flat_map { |file| ctx.spec_files_by_source[file] || [] }.uniq
       runner.load_specs(unique_specs)
+      active_files
+    end
 
+    def with_suite_hooks(runner, &)
+      return yield unless runner.respond_to?(:with_suite_hooks)
+
+      runner.with_suite_hooks(&)
+    end
+
+    def run_baseline(runner, active_files, ctx, phases, phase_start, total_t0)
       unless @config.baseline?
         phases[:baseline] = now - phase_start
         return nil

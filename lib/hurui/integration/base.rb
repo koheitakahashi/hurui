@@ -27,6 +27,10 @@ module Hurui
         raise NotImplementedError, "#{self.class}#load_specs must be implemented"
       end
 
+      def with_suite_hooks
+        yield
+      end
+
       def run_baseline_isolated(target_files:)
         raise NotImplementedError, "#{self.class}#run_baseline_isolated must be implemented"
       end
